@@ -1,0 +1,18 @@
+; Aura-Prism 服务入口：aura run --grant network
+; PORT（默认 8787）/ HOST（默认 127.0.0.1）；DEEPSEEK_API_KEY 存在时启用 Live LLM 编译。
+(require "std/string" all:)
+(require "std/webhook" all:)
+(require "prism/server" all:)
+(require "prism/compile" all:)
+
+(define (env name default)
+  (let ((v (try (getenv name) (catch (e) #f))))
+    (if (and (string? v) (> (string-length v) 0)) v default)))
+
+(define port (let ((n (string->number (env "PORT" "8787")))) (if (number? n) n 8787)))
+(define host (env "HOST" "127.0.0.1"))
+(define srv (server:start (hash "host" host "port" port "samples" "samples" "page" "web/index.html")))
+(display (string-append "aura-prism listening on http://" host ":" (number->string (webhook:port srv))
+                        "  (编译模式: " (if (compile:llm-ready?) (string-append "live " (compile:model)) "offline") ")"))
+(newline)
+(let loop () (fiber:sleep 1000) (loop))

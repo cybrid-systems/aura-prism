@@ -1,0 +1,35 @@
+; aura-prism/prism/library — 内置示例：samples/manifest.aura 列出文章 (.md) 与预编译 EDSL (.aura)。
+(export library:load library:find library:summary)
+(require "std/string" all:)
+(require "std/list" all:)
+(require "prism/sexp" all:)
+(require "prism/text" all:)
+(require "prism/gate" all:)
+
+(define (L v) (if (vector? v) (vector->list v) v))
+
+; 返回条目列表：hash id title kind blurb text edsl paragraphs gate doc
+(define (library:load dir)
+  (let ((m (sexp:parse (read-file (string-append dir "/manifest.aura")))))
+    (if (eq? (car m) 'err) (error (string-append "manifest 解析失败: " (cadr m)))
+        (map (lambda (s)
+               ; (sample id "标题" kind "简介")
+               (let* ((id (symbol->string (cadr s)))
+                      (text (read-file (string-append dir "/" id ".md")))
+                      (edsl (read-file (string-append dir "/" id ".aura")))
+                      (paras (text:paragraphs text))
+                      (r (gate:check-text edsl paras)))
+                 (hash "id" id "title" (caddr s) "kind" (symbol->string (cadddr s)) "blurb" (list-ref s 4)
+                       "text" text "edsl" edsl
+                       "paragraphs" (gate:arr (map (lambda (p) (hash "id" (car p) "text" (cadr p) "heading" (caddr p))) paras))
+                       "gate" (car r) "doc" (if (cadr r) (cadr r) (hash)))))
+             (cdr (cadr m))))))
+
+(define (library:find lib id)
+  (cond ((null? lib) #f) ((string=? (hash-ref (car lib) "id") id) (car lib)) (else (library:find (cdr lib) id))))
+
+(define (library:summary e)
+  (let ((d (hash-ref e "doc")) (st (hash-ref (hash-ref e "gate") "stats")))
+    (hash "id" (hash-ref e "id") "title" (hash-ref e "title") "kind" (hash-ref e "kind") "blurb" (hash-ref e "blurb")
+          "gate_ok" (hash-ref (hash-ref e "gate") "ok") "anchor_rate" (hash-ref st "anchor_rate") "nodes" (hash-ref st "nodes")
+          "relations" (hash-ref st "relations") "models" (length (L (hash-ref d "models" (list)))))))

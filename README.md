@@ -1,0 +1,97 @@
+# Aura-Prism
+
+**把文章与书籍编译成可验证、可交互的 Aura EDSL 可视化知识程序。**
+
+读长文低效，是因为作者脑子里的结构被压成了一条线。Aura-Prism 把线性文本编译成一段 `(doc ...)` 纯数据 S-expression：概念、论点、证据、关系、可拨弄的机制。每个节点都带原文锚点，先过门禁再渲染成多视图阅读器。
+
+- **防幻觉门禁**：每个 `(src 段落 "原文片段")` 都回到原文逐字核对；白名单原语、ID 唯一、关系无悬空引用、规则表达式白名单。EDSL 永不 `eval`。
+- **假设推演**：撤回任一前提或证据，沿 `depends / supports / causes` 计算哪些结论失去依据、哪些被削弱（纯函数、确定性）。
+- **语义 Diff**：两篇文章的共同概念、一致主张、冲突主张、各自独有的论点与前提。
+- **双模式编译**：有 `DEEPSEEK_API_KEY` 走 DeepSeek（默认 `deepseek-flash`），门禁失败带错误回喂重试一次，仍失败回落离线；没有 Key 用确定性离线抽取器，开箱即用。
+
+## 启动
+
+需要 aura ≥ 0.3.9（[releases](https://github.com/cybrid-systems/aura/releases)）。
+
+```sh
+git clone https://github.com/cybrid-systems/aura-prism && cd aura-prism
+aura test                      # 4 组测试：解析 / 门禁 / 传播与 diff / 编译
+aura run --grant network       # http://127.0.0.1:8787
+PORT=9000 HOST=0.0.0.0 aura run --grant network
+DEEPSEEK_API_KEY=... aura run --grant network   # Live LLM 编译；PRISM_LLM_MODEL 可换模型
+```
+
+项目骨架由 `aura new package aura-prism` 生成。`aura-` 前缀保留给官方索引包，所以 aura 0.3.9 下以应用形态运行（见 `aura.toml`）。
+
+## 阅读器
+
+`web/index.html` 是零构建单页（原生 HTML/CSS/JS + SVG），由 Aura 服务直接提供：
+
+- 三档缩放：**30 秒鸟瞰** / **核心骨架** / **细节与原文**
+- 五个视图：论证与因果图（点「撤回」或 Shift+点击做假设推演）· 对照矩阵 · 机制沙盒（`model` 参数自动变滑块）· 两文语义 Diff · EDSL 源码 + 门禁报告
+- 点任意节点，右侧原文滚动并高亮对应句子；「＋ 粘贴编译」把任意文本编译成新文档
+
+内置 4 篇原创示例：分布式缓存一致性（技术）、深度阅读与碎片信息（随笔）、先做单体 vs 第一天就拆服务（对照 diff）。
+
+## EDSL
+
+```lisp
+(doc cache-consistency
+  (title "分布式缓存的一致性权衡")
+  (concept ttl "TTL 过期" "旧值留在缓存里的最长时间上限" (src p4 "直到 TTL 过期才被纠正"))
+  (claim fast-fill "前提：回填耗时远小于写库耗时" assumption
+         (src p5 "读请求回填缓存的耗时，通常远小于写请求更新数据库的耗时"))
+  (claim ca-default "Cache-Aside 足以作为默认选择" conclusion (src p3 "因此成为大多数系统的默认选择"))
+  (evidence bench "开启 500ms 双删后陈旧读降到 0.05% 以下" (src p6 "开启 500 毫秒的延迟双删后降到 0.05% 以下"))
+  (relation ca-default fast-fill depends "默认安全的前提是回填足够快")
+  (model stale "陈旧读窗口估算"
+    (param ttl 60 1 600 "秒")
+    (param dd 1 0 1 "延迟双删 0=关 1=开")
+    (rule "最坏情况下旧值存活（秒）" (* ttl (- 1 (* dd 0.99))))))
+```
+
+| 原语 | 形状 |
+|---|---|
+| concept | `(concept id "名" "摘要" (src pN "原文"))` |
+| claim | `(claim id "主张" thesis\|assumption\|conclusion (src pN "原文"))` |
+| evidence | `(evidence id "摘要" (src pN "原文"))` |
+| relation | `(relation from to supports\|depends\|causes\|contrasts\|refutes "说明")`，`A depends B` 表示 A 依赖 B |
+| model | `(model id "名" (param 名 默认 最小 最大 "单位") ... (rule "说明" 表达式))`，表达式只允许 `+ - * / min max pow abs sqrt log exp clamp` 和参数名 |
+
+段落号 `pN` 按空行切分原文得到，`#` 标题行单独成段。
+
+## API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 服务状态、样例数、当前 LLM 模型（无 Key 时为 null） |
+| GET | `/api/samples` | 样例列表与门禁通过率 |
+| GET | `/api/doc/:id` | 样例的 EDSL 源码、规范化文档、段落、门禁报告（也支持 `/api/doc?id=`） |
+| POST | `/api/compile` | `{text, title?, mode: auto\|offline\|llm}` → EDSL + 门禁 + 文档 |
+| POST | `/api/propagate` | `{doc, disabled: [id...]}` → 受影响节点（collapsed / weakened） |
+| POST | `/api/diff` | `{a, b}` → 共同概念 / 一致 / 冲突 / 独有 |
+| POST | `/api/gate` | `{edsl, text}` → 门禁报告 |
+| POST | `/api/model` | `{doc, model, values}` → 规则计算结果 |
+
+`doc` / `a` / `b` 是样例 ID，或 `{"edsl": "...", "text": "..."}`（编译产物由前端回传，服务端无状态）。
+
+## 结构
+
+```
+main.aura              服务入口（PORT 默认 8787）
+prism/sexp.aura        纯数据 S-expression 读写器
+prism/text.aura        段落 / 句子切分、相似度
+prism/gate.aura        溯源门禁 + 规则白名单解释器
+prism/reason.aura      假设传播 + 语义 diff
+prism/extract.aura     离线结构抽取器
+prism/compile.aura     双模式编译（DeepSeek / 离线）
+prism/library.aura     内置样例
+prism/server.aura      std/webhook 路由
+samples/               原创示例文章 (.md) + 预编译 EDSL (.aura)
+web/index.html         单页阅读器
+tests/                 aura test 用例与 golden
+```
+
+## License
+
+Apache-2.0

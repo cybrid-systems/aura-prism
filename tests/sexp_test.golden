@@ -1,0 +1,7 @@
+ok
+(doc d1 (title "标题") (claim k1 "引\"号" thesis (src p1 "原文")) (model m "t" (param x 1.5 0 10 "s") (rule "r" (* x 2))))
+#t
+err
+第 1 行: 括号没有闭合
+第 1 行: 非法符号: 中文
+第 1 行: 顶层只能有一个 (doc ...) 表达式

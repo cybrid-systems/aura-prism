@@ -1,0 +1,93 @@
+; aura-prism/prism/compile — 双模式编译器：DeepSeek Live 模式 / 确定性离线模式。
+; 产物统一是 (doc ...) EDSL 源文本，必须过门禁；Live 模式失败时把门禁错误回喂给模型重试一次，
+; 仍失败则回落到离线抽取器。
+(export compile:run compile:llm-ready? compile:model)
+(require "std/string" all:)
+(require "std/list" all:)
+(require "std/net" all:)
+(require "prism/text" all:)
+(require "prism/gate" all:)
+(require "prism/extract" all:)
+
+(define (env name default)
+  (let ((v (try (getenv name) (catch (e) #f))))
+    (if (and (string? v) (> (string-length v) 0)) v default)))
+(define (compile:llm-ready?) (string? (env "DEEPSEEK_API_KEY" #f)))
+(define (compile:model) (env "PRISM_LLM_MODEL" "deepseek-flash"))
+
+(define grammar (string-append
+  "你是 Aura-Prism 编译器。把用户给的文章编译成一个 (doc ...) S-expression，只输出这一个表达式，不要 Markdown 代码块和解释。\n"
+  "允许的原语（ID 用字母开头的 [a-z0-9-] 符号，全文唯一）：\n"
+  "(doc 文档ID (title \"标题\") 原语...)\n"
+  "(concept id \"概念名\" \"一句话摘要\" (src 段落号 \"原文片段\"))\n"
+  "(claim id \"主张\" thesis|assumption|conclusion (src 段落号 \"原文片段\"))\n"
+  "(evidence id \"证据摘要\" (src 段落号 \"原文片段\"))\n"
+  "(relation 起点id 终点id supports|depends|causes|contrasts|refutes \"说明\")  ; A depends B 表示 A 依赖 B\n"
+  "(model id \"机制名\" (param 名 默认 最小 最大 \"单位\") ... (rule \"说明\" 表达式))  ; 表达式只能用 + - * / min max pow abs sqrt log exp clamp 和参数名\n"
+  "硬性要求：src 的段落号必须是下面标注的 [pN]，原文片段必须逐字复制自该段（4~60 字），不得改写；关系两端必须是已定义 ID；"
+  "至少 1 个 thesis，尽量标出隐含 assumption；没有数值机制就不要写 model。"))
+
+(define (numbered paras)
+  (string-join (map (lambda (p) (string-append "[" (car p) "] " (cadr p))) paras) "\n"))
+
+(define (extract-doc s)
+  (let ((i (string-index s "(doc" 0)))
+    (if (< i 0) s
+        (let loop ((k (- (string-length s) 1)))
+          (cond ((<= k i) (substring s i (string-length s)))
+                ((= (string-ref s k) 41) (substring s i (+ k 1)))
+                (else (loop (- k 1))))))))
+
+; aura 0.3.9：http-post url body api-key timeout 以 Bearer 鉴权发出 JSON POST，返回响应正文或 "http-post: ..." 错误串
+(define (chat messages)
+  (let* ((base (env "PRISM_LLM_BASE" "https://api.deepseek.com"))
+         (body (json-encode (hash "model" (compile:model) "messages" messages "temperature" 0.2 "stream" #f)))
+         (raw (try (http-post (string-append base "/chat/completions") body (env "DEEPSEEK_API_KEY" "") 120)
+                   (catch (e) (string-append "http-post: " (if (string? e) e "failed"))))))
+    (if (or (not (string? raw)) (string-prefix? raw "http-post"))
+        (list #f (string-append "请求失败: " (if (string? raw) (substring raw 0 (min 160 (string-length raw))) "?")))
+        (let* ((j (try (json-parse raw) (catch (e) #f)))
+               (ch (if (hash? j) (hash-ref j "choices" (list)) (list)))
+               (c0 (if (and (list? ch) (not (null? ch))) (car ch) (if (and (vector? ch) (> (vector-length ch) 0)) (vector-ref ch 0) #f)))
+               (msg (if (hash? c0) (hash-ref c0 "message" #f) #f))
+               (content (if (hash? msg) (hash-ref msg "content" #f) #f)))
+          (if (string? content) (list #t content)
+              (list #f (string-append "响应里没有 content: " (substring raw 0 (min 160 (string-length raw))))))))))
+
+(define (errors-text report)
+  (let ((es (hash-ref report "errors" (list))))
+    (string-join (map (lambda (e) (string-append "- " (hash-ref e "code" "") " " (hash-ref e "node" "") ": " (hash-ref e "message" "")))
+                      (if (vector? es) (vector->list es) es))
+                 "\n")))
+
+(define (result mode edsl report doc paras attempts notes)
+  (hash "mode" mode "edsl" edsl "gate" report "doc" (if doc doc (hash)) "id" (if doc (hash-ref doc "id") "")
+        "title" (if doc (hash-ref doc "title") "") "attempts" attempts "notes" (gate:arr notes)
+        "paragraphs" (gate:arr (map (lambda (p) (hash "id" (car p) "text" (cadr p) "heading" (caddr p))) paras))))
+
+(define (offline text title paras attempts notes)
+  (let* ((edsl (extract:compile text title)) (r (gate:check-text edsl paras)))
+    (result "offline" edsl (car r) (cadr r) paras (+ attempts 1) notes)))
+
+(define (live text title paras)
+  (let* ((user (string-append (if (string=? title "") "" (string-append "标题：" title "\n")) "段落：\n" (numbered paras)))
+         (m1 (list (hash "role" "system" "content" grammar) (hash "role" "user" "content" user)))
+         (a1 (chat m1)))
+    (if (not (car a1)) (offline text title paras 1 (list (string-append "LLM 调用失败，已回落离线模式：" (cadr a1))))
+        (let* ((e1 (extract-doc (cadr a1))) (r1 (gate:check-text e1 paras)))
+          (if (hash-ref (car r1) "ok" #f) (result "llm" e1 (car r1) (cadr r1) paras 1 (list))
+              (let* ((m2 (append m1 (list (hash "role" "assistant" "content" e1)
+                                          (hash "role" "user" "content" (string-append "门禁未通过，请逐条修正后只输出完整的 (doc ...)：\n" (errors-text (car r1)))))))
+                     (a2 (chat m2)))
+                (if (not (car a2)) (offline text title paras 2 (list "LLM 修复重试失败，已回落离线模式"))
+                    (let* ((e2 (extract-doc (cadr a2))) (r2 (gate:check-text e2 paras)))
+                      (if (hash-ref (car r2) "ok" #f) (result "llm" e2 (car r2) (cadr r2) paras 2 (list "首轮门禁未过，带错误反馈修复后通过"))
+                          (offline text title paras 2 (list "LLM 两轮输出都没过门禁，已回落离线模式")))))))))))
+
+; mode: "auto" | "llm" | "offline"
+(define (compile:run text title mode)
+  (let ((paras (text:paragraphs text)) (title (if (string? title) title "")))
+    (cond ((null? paras) (hash "error" "文本为空"))
+          ((and (not (string=? mode "offline")) (compile:llm-ready?)) (live text title paras))
+          ((string=? mode "llm") (offline text title paras 0 (list "未设置 DEEPSEEK_API_KEY，已使用离线模式")))
+          (else (offline text title paras 0 (list))))))

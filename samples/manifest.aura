@@ -1,0 +1,6 @@
+; 内置示例：全部为原创合成文本。(sample id "标题" 类型 "简介")
+(samples
+  (sample cache-consistency "分布式缓存的一致性权衡" tech "Cache-Aside、TTL 与延迟双删：陈旧读窗口从哪来、怎么量化")
+  (sample deep-reading "深度阅读与碎片信息" essay "为什么刷了很多却没记住：理解需要连续注意力与主动重建")
+  (sample monolith-first "先做单体，再谈拆分" tech "小团队先用模块化单体，边界稳定后再拆服务（与 services-first 对照）")
+  (sample services-first "从第一天就按服务拆分" tech "按团队边界预先拆服务，避免日后拆单体的大手术（与 monolith-first 对照）"))

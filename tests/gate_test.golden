@@ -1,0 +1,8 @@
+(good #t 2)
+(fake-quote #f (E_SRC_QUOTE))
+(missing-para (E_SRC_PARA))
+(dangling (E_DANGLING))
+(misc (E_KIND E_MODEL_PARAM E_MODEL_EXPR E_FORM E_DUP_ID))
+(syntax (E_SYNTAX))
+(root (E_ROOT))
+(model-eval 10.0 0.0)

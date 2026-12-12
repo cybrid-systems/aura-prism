@@ -1,0 +1,11 @@
+# 由 `aura new package aura-prism`（aura 0.3.9）初始化。
+# 注意：`aura-` 前缀保留给官方索引包，aura 0.3.9 会拒绝非官方的 [package] name = "aura-prism"，
+# 所以本原型以应用形态运行（无 [package] 表）；进入官方包清单后再恢复 [package]。
+name = "aura-prism"
+entry = "main.aura"
+preset = "dev"
+
+# 运行：aura run --grant network   （PORT 默认 8787，HOST 默认 127.0.0.1）
+# 测试：aura test
+[dependencies]
+aura = "0.3.9"

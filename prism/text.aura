@@ -1,0 +1,75 @@
+; aura-prism/prism/text — 段落切分、空白归一、字符二元组相似度。
+(export text:paragraphs text:collapse text:contains? text:sentences text:bigram-sim text:in? text:trim)
+(require "std/string" all:)
+
+(define (text:in? x xs) (cond ((null? xs) #f) ((equal? x (car xs)) #t) (else (text:in? x (cdr xs)))))
+(define (ws? c) (or (= c 32) (= c 9) (= c 10) (= c 13) (= c 12288)))
+(define (text:trim s) (string-trim s))
+
+; 连续空白折叠成一个空格，并去掉首尾空白
+(define (text:collapse s)
+  (let loop ((cs (string->list s)) (acc (list)) (sp #f))
+    (cond ((null? cs) (string-trim (list->string (reverse acc))))
+          ((ws? (car cs)) (loop (cdr cs) (if sp acc (cons 32 acc)) #t))
+          (else (loop (cdr cs) (cons (car cs) acc) #f)))))
+
+(define (text:contains? hay needle)
+  (string-contains? (text:collapse hay) (text:collapse needle)))
+
+(define (heading-level line)
+  (let loop ((i 0)) (if (and (< i (string-length line)) (= (string-ref line i) 35)) (loop (+ i 1)) i)))
+
+(define (blank? line) (string=? (string-trim line) ""))
+
+; 文本 -> ((id text heading-level) ...)，id 为 p1..pN。
+; 空行分段；# 标题行单独成段；没有空行的多行文本按行分段。
+(define (text:paragraphs raw)
+  (let* ((s (string-replace raw "\r" ""))
+         (lines (string-split s "\n"))
+         (has-blank (let any ((ls lines)) (cond ((null? ls) #f) ((blank? (car ls)) #t) (else (any (cdr ls))))))
+         (blocks
+          (let loop ((ls lines) (cur (list)) (out (list)))
+            (define (flush) (if (null? cur) out (cons (cons 0 (text:collapse (string-join (reverse cur) " "))) out)))
+            (cond ((null? ls) (reverse (flush)))
+                  ((blank? (car ls)) (loop (cdr ls) (list) (flush)))
+                  ((> (heading-level (string-trim (car ls))) 0)
+                   (let* ((l (string-trim (car ls))) (lv (heading-level l)))
+                     (loop (cdr ls) (list) (cons (cons lv (text:collapse (substring l lv (string-length l)))) (flush)))))
+                  ((not has-blank) (loop (cdr ls) (list) (cons (cons 0 (text:collapse (car ls))) (flush))))
+                  (else (loop (cdr ls) (cons (car ls) cur) out))))))
+    (let number ((bs blocks) (i 1) (out (list)))
+      (cond ((null? bs) (reverse out))
+            ((string=? (cdr (car bs)) "") (number (cdr bs) i out))
+            (else (number (cdr bs) (+ i 1)
+                          (cons (list (string-append "p" (number->string i)) (cdr (car bs)) (car (car bs))) out)))))))
+
+(define (sent-end? c) (or (= c 12290) (= c 65281) (= c 65311) (= c 33) (= c 63) (= c 65307)))
+
+; 段落 -> 句子列表（保留句末标点，可原样作为引文锚点）
+(define (text:sentences p)
+  (define (push cur out) (let ((t (string-trim (list->string (reverse cur))))) (if (string=? t "") out (cons t out))))
+  (let loop ((cs (string->list p)) (cur (list)) (out (list)))
+    (cond ((null? cs) (reverse (push cur out)))
+          ((sent-end? (car cs)) (loop (cdr cs) (list) (push (cons (car cs) cur) out)))
+          ((and (= (car cs) 46) (or (null? (cdr cs)) (ws? (cadr cs))))
+           (loop (cdr cs) (list) (push (cons (car cs) cur) out)))
+          (else (loop (cdr cs) (cons (car cs) cur) out)))))
+
+(define (punct? c)
+  (or (ws? c) (and (>= c 33) (<= c 47)) (and (>= c 58) (<= c 64)) (and (>= c 91) (<= c 96))
+      (and (>= c 123) (<= c 126)) (and (>= c 12288) (<= c 12351)) (and (>= c 65280) (<= c 65519))
+      (= c 8220) (= c 8221) (= c 8216) (= c 8217)))
+
+(define (bigrams s)
+  (let* ((cs (filter (lambda (c) (not (punct? c))) (string->list (string-downcase s)))))
+    (let loop ((xs cs) (out (list)))
+      (if (or (null? xs) (null? (cdr xs))) (if (and (null? out) (not (null? cs))) (list (list->string cs)) out)
+          (let ((g (list->string (list (car xs) (cadr xs)))))
+            (loop (cdr xs) (if (text:in? g out) out (cons g out))))))))
+
+; Jaccard(二元组)，0..1
+(define (text:bigram-sim a b)
+  (let* ((x (bigrams a)) (y (bigrams b))
+         (inter (length (filter (lambda (g) (text:in? g y)) x)))
+         (uni (- (+ (length x) (length y)) inter)))
+    (if (= uni 0) 0.0 (/ (* 1.0 inter) uni))))

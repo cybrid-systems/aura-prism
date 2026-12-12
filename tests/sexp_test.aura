@@ -1,0 +1,10 @@
+; EDSL 解析：纯数据读写、拒绝 quote / 读宏 / 非 ASCII 符号 / 多余顶层
+(require "prism/sexp" all:)
+(define r (sexp:parse "(doc d1 (title \"标题\") ; 注释\n (claim k1 \"引\\\"号\" thesis (src p1 \"原文\")) (model m \"t\" (param x 1.5 0 10 \"s\") (rule \"r\" (* x 2))))"))
+(display (car r)) (newline)
+(display (sexp:write (cadr r))) (newline)
+(display (equal? (sexp:parse (sexp:write (cadr r))) r)) (newline)
+(display (car (sexp:parse "(a 'b)"))) (newline)
+(display (cadr (sexp:parse "(a (b)"))) (newline)
+(display (cadr (sexp:parse "(a 中文)"))) (newline)
+(display (cadr (sexp:parse "(a) (b)"))) (newline)
