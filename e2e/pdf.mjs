@@ -169,7 +169,7 @@ await step('追加假设段：若此前提不成立，确定性高亮受影响�
   assert(await page.locator('.role-premise').count() > 0, '没有生成前提节点');
   await page.locator('.role-premise').first().click();
   await page.waitForTimeout(300);
-  const btn = page.locator('.quote-act');
+  const btn = page.locator('.quote-act[data-act=propagate]');
   assert(await btn.count() === 1, '前提节点旁没有「若此前提不成立」');
   const reqStart = focusBodies.length;
   await btn.click();
