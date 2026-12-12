@@ -234,7 +234,7 @@ function viewHome() {
       <section class="drop" id="drop" aria-label="拖放文档">
         <div class="drop-ic">${icon('upload', 'ic')}</div>
         <p class="drop-title">把 PDF 或文章拖到这里</p>
-        <p class="drop-sub">支持 Markdown、TXT、HTML、PDF · 文件在本地解析，不上传到第三方</p>
+        <p class="drop-sub">支持 Markdown、TXT、HTML、PDF · PDF 文字层在浏览器本地抽取</p>
         <div class="drop-actions">
           <button class="btn primary" data-act="pick">${icon('file')} 选择文件</button>
           <button class="btn" data-act="paste">${icon('paste')} 粘贴文字</button>
@@ -291,8 +291,9 @@ function viewSource(d) {
   const ps = paras(d);
   const total = ps.length;
   const hlabel = S.scene === 'guided' ? `第 ${S.para} / ${total} 段 · ${pageLabel(ps[S.para - 1]?.id) || ''}` : `${total} 段`;
+  const srcinfo = d.source ? ` · ${esc(d.source.filename)}${Number(d.source.pages) > 1 ? ` · ${d.source.pages} 页` : ''}` : '';
   return `
-    <div class="source-head"><h2>原文</h2><div class="src-meta">${esc(docTitle(d))} · ${hlabel}${d.meta && d.meta.kind ? ' · ' + esc(d.meta.kind) : ''}</div></div>
+    <div class="source-head"><h2>原文</h2><div class="src-meta">${esc(docTitle(d))} · ${hlabel}${srcinfo}${d.meta && d.meta.kind ? ' · ' + esc(d.meta.kind) : ''}</div></div>
     ${ps.map((p, i) => {
       const n = i + 1;
       const cls = ['para'];
@@ -583,6 +584,7 @@ function paletteItems() {
     out.push({ group: '场景', label: `切换为${v.label}`, icon: v.icon, act: 'set-scene', scene: k });
   }
   if (S.screen === 'read') for (const v of availableViews()) out.push({ group: '解释视图', label: VIEWS[v].label, act: 'set-view', view: v });
+  out.push({ group: '操作', label: '上传文档', icon: 'upload', act: 'upload' });
   out.push({ group: '操作', label: '粘贴文字并解读', icon: 'paste', act: 'paste', kbd: 'P' });
   out.push({ group: '操作', label: S.drawer ? '关闭开发者抽屉' : '打开开发者抽屉', icon: 'code', act: 'drawer', kbd: '⌘I' });
   out.push({ group: '操作', label: '快捷键帮助', icon: 'help', act: 'help', kbd: '?' });
@@ -606,6 +608,7 @@ function menuHTML() {
   const themeLabel = S.theme === 'auto' ? '跟随系统' : S.theme === 'light' ? '浅色' : '深色';
   return `<div class="scrim" style="background:transparent" data-act="close-menu"></div><div class="menu">
     <button class="menu-item" data-act="palette">${icon('spark')} 命令面板 <span class="grow"></span><kbd>⌘K</kbd></button>
+    <button class="menu-item" data-act="upload">${icon('upload')} 上传文档</button>
     <button class="menu-item" data-act="paste">${icon('paste')} 粘贴文字</button>
     <button class="menu-item" data-act="drawer">${icon('code')} 开发者抽屉 <span class="grow"></span><kbd>⌘I</kbd></button>
     <div class="menu-sep"></div>
@@ -722,19 +725,76 @@ function detectScene(text) {
 function readFileAsText(file) {
   return new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result || '')); r.onerror = () => reject(r.error); r.readAsText(file); });
 }
-async function handleFiles(files) {
-  const file = files && files[0]; if (!file) return;
-  const ext = (file.name.split('.').pop() || '').toLowerCase();
-  if (!['md', 'markdown', 'txt'].includes(ext)) {
-    setToast(ext === 'pdf' ? 'PDF 解析会在下一步上传功能里接入。' : '目前支持 Markdown 与 TXT；HTML / PDF 会在下一步接入。');
-    return;
+let pdfjsPromise = null;
+function loadPdfjs() {
+  if (!pdfjsPromise) pdfjsPromise = import('/vendor/pdfjs/pdf.min.mjs');
+  return pdfjsPromise;
+}
+async function extractPdfPages(file) {
+  const pdfjs = await loadPdfjs();
+  pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
+  const data = new Uint8Array(await file.arrayBuffer());
+  const pdf = await pdfjs.getDocument({ data }).promise;
+  const pages = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    if (S.compiling) { S.compiling.stage = `正在读取 PDF 第 ${i} / ${pdf.numPages} 页`; S.compiling.hint = '文字只在本机浏览器里抽取；扫描件没有文字层时会提示。'; renderOverlays(); }
+    const page = await pdf.getPage(i);
+    const tc = await page.getTextContent();
+    let text = '';
+    for (const item of tc.items) {
+      if (item.str) text += item.str + (item.hasEOL ? '\n' : ' ');
+    }
+    pages.push({ page: i, text: text.replace(/[ \t]+\n/g, '\n').trim() });
   }
-  try { const text = await readFileAsText(file); await runCompile(text, file.name.replace(/\.[^.]+$/, '')); }
-  catch (e) { setToast('文件读取失败，请换一个文件再试。'); }
+  return pages;
+}
+function pagesText(pages) { return pages.map((p) => p.text).join('\n\n'); }
+async function uploadDocument(file) {
+  if (!file) return;
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const format = ext === 'markdown' ? 'md' : ext === 'htm' ? 'html' : ext;
+  if (!['md', 'txt', 'html', 'pdf'].includes(format)) { setToast('目前支持 Markdown、TXT、HTML 与 PDF。'); return; }
+  const stem = file.name.replace(/\.[^.]+$/, '');
+  const started = Date.now();
+  S.compiling = { started, stage: '正在解析原文', hint: '文件只在本机解析，不上传到第三方。' };
+  S.paste = false; render();
+  clearInterval(S.compileTimer);
+  S.compileTimer = setInterval(() => { if (S.compiling) { S.compiling.elapsed = Date.now() - started; renderOverlays(); } }, 500);
+  try {
+    let payload = { filename: file.name };
+    let localText = '';
+    if (format === 'pdf') {
+      S.compiling.stage = '正在打开 PDF'; renderOverlays();
+      const pages = await extractPdfPages(file);
+      payload.format = 'pdf-text'; payload.pages = pages;
+      localText = pagesText(pages);
+    } else {
+      payload.format = format; payload.content = await readFileAsText(file);
+      localText = payload.content;
+    }
+    if (S.compiling) { S.compiling.stage = localText.length > 12000 ? '正在分块理解长文' : '正在提取论点与证据'; S.compiling.hint = '先过原文核对，再画解释。'; renderOverlays(); }
+    const r = await api('/api/upload', payload);
+    const text = r.text || localText;
+    const id = uniqueId(r.id || 'doc');
+    const scene = r.scene || detectScene(text);
+    S.docs.set(id, { ...r, id, text, scene, sample: false, title: r.title || stem, source: r.source, outline: r.outline });
+    S.lastDebug = r.debug || { mode: r.mode, elapsed: Math.round(Date.now() - started), chars: text.length, attempts: r.attempts, notes: r.notes || [] };
+    clearInterval(S.compileTimer); S.compiling = null;
+    await openDoc(id, { scene });
+    setToast(`已打开 ${file.name}${r.chunks ? ` · ${r.chunks} 块合并` : ''}`);
+  } catch (e) {
+    clearInterval(S.compileTimer); S.compiling = null; render();
+    setToast(e.message + (e.hint ? ' ' + e.hint : ''));
+  }
+}
+async function handleFiles(files) {
+  if (!files || !files.length) return;
+  if (files.length > 1) setToast(`收到 ${files.length} 个文件，正在依次打开。`);
+  for (const file of files) await uploadDocument(file);
 }
 function pickFile() {
   let input = $('#fileInput');
-  if (!input) { input = document.createElement('input'); input.type = 'file'; input.id = 'fileInput'; input.accept = '.md,.markdown,.txt,.html,.pdf'; input.style.display = 'none'; document.body.appendChild(input); input.addEventListener('change', () => { handleFiles(input.files); input.value = ''; }); }
+  if (!input) { input = document.createElement('input'); input.type = 'file'; input.id = 'fileInput'; input.accept = '.md,.markdown,.txt,.html,.htm,.pdf'; input.multiple = true; input.style.display = 'none'; document.body.appendChild(input); input.addEventListener('change', () => { handleFiles(input.files); input.value = ''; }); }
   input.click();
 }
 function copyText(text) {
@@ -756,6 +816,7 @@ function runCommand(i) {
   if (x.act === 'open') openDoc(x.id);
   else if (x.act === 'set-scene') setScene(x.scene);
   else if (x.act === 'set-view') { S.view = x.view; refresh(); }
+  else if (x.act === 'upload') { pickFile(); }
   else if (x.act === 'paste') { S.paste = true; renderOverlays(); }
   else if (x.act === 'drawer') { S.drawer = !S.drawer; renderOverlays(); }
   else if (x.act === 'help') { S.help = true; renderOverlays(); }
@@ -796,7 +857,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'scene-card') { await openDoc(el.dataset.id, { scene: el.dataset.scene }); }
   else if (act === 'open') { await openDoc(el.dataset.id); }
   else if (act === 'paste') { S.paste = true; S.menu = false; renderOverlays(); }
-  else if (act === 'pick') pickFile();
+   else if (act === 'pick' || act === 'upload') pickFile();
   else if (act === 'palette') { S.palette = !S.palette; S.paletteQ = ''; S.paletteSel = 0; S.menu = false; renderOverlays(); }
   else if (act === 'help') { S.help = true; S.menu = false; renderOverlays(); }
   else if (act === 'theme') cycleTheme();

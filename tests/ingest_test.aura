@@ -1,0 +1,34 @@
+; 上传解析：HTML 标签/实体、PDF 分页与页码、小节提升、长文分块合并
+(require "prism/ingest" all:)
+(require "prism/chunk" all:)
+(require "prism/gate" all:)
+(require "std/string" all:)
+(require "std/list" all:)
+(define (L v) (cond ((vector? v) (vector->list v)) ((list? v) v) (else (list))))
+(define (uniq xs) (let loop ((ys xs) (seen (list)) (n 0)) (cond ((null? ys) n) ((member (car ys) seen) (loop (cdr ys) seen n)) (else (loop (cdr ys) (cons (car ys) seen) (+ n 1))))))
+
+(define html "<html><head><style>.x{}</style></head><body><nav>导航</nav><h1>标题</h1><p>缓存&amp;一致性。</p><script>bad()</script><p>例如 40% 的事故来自陈旧读。</p><footer>页脚</footer></body></html>")
+(define htext (ingest:html->text html))
+(display (list "html" htext)) (newline)
+(display (list "html-paras" (map (lambda (p) (list (car p) (cadr p) (caddr p) (cadddr p))) (ingest:paras htext)))) (newline)
+
+(define pages (list (hash "page" 1 "text" "摘要\n\n本文研究缓存一致性。")
+                    (hash "page" 2 "text" "实验显示命中率达到 92.4%。")))
+(define pparas (ingest:pages-paras pages))
+(display (list "pdf-paras" (map (lambda (p) (list (car p) (cadr p) (caddr p) (cadddr p) (list-ref p 4))) pparas))) (newline)
+(display (list "scene" (ingest:scene (ingest:pages-text pages) pparas))) (newline)
+(display (list "empty-pages" (ingest:pages-paras (list (hash "page" 1 "text" ""))))) (newline)
+
+(define (range n) (let loop ((i 1) (out (list))) (if (> i n) (reverse out) (loop (+ i 1) (cons i out)))))
+(define longtext (string-join
+  (map (lambda (i)
+         (string-append "## " (number->string i) " 缓存与一致性\n\n"
+                        "第 " (number->string i) " 节讨论陈旧读窗口。如果回填耗时远小于写库耗时，那么默认方案是安全的。\n\n"
+                        "例如实验 " (number->string i) " 测得 70% 的事故来自回归，因此需要监控。\n\n"
+                        "然而延迟双删会增加写路径成本，所以团队必须权衡。"))
+       (range 130)) "\n\n"))
+(define r (chunk:compile (ingest:paras longtext) longtext "长文测试" "offline"))
+(define d (hash-ref r "doc"))
+(define ids (map (lambda (n) (hash-ref n "id")) (append (L (hash-ref d "concepts")) (L (hash-ref d "claims")) (L (hash-ref d "evidence")) (L (hash-ref d "models")))))
+(display (list "chunk" (hash-ref r "mode") (hash-ref r "chunks") (hash-ref (hash-ref r "gate") "ok")
+               "nodes" (length ids) "unique" (uniq ids) "relations" (length (L (hash-ref d "relations"))))) (newline)

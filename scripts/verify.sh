@@ -99,6 +99,13 @@ expect_http '/api/health' GET '/api/health' 200 '"ok":true'
 expect_http '/api/dev/version' GET '/api/dev/version' 200 '"hash"'
 expect_http '/api/samples' GET '/api/samples' 200 'paper-attention'
 expect_http '/api/doc/<id>' GET '/api/doc/cache-consistency' 200 '"gate"'
+expect_http 'PDF.js 静态资源' GET '/vendor/pdfjs/pdf.min.mjs' 200 'GlobalWorkerOptions'
+expect_http '/api/upload（md）' POST '/api/upload' 200 '"outline"' \
+  '{"filename":"verify.md","format":"md","content":"# 验证\n\n我认为应该先测量。\n\n例如 70% 的事故来自回归。\n\n因此核心路径需要测试。"}'
+expect_http '/api/upload（html 实体）' POST '/api/upload' 200 '"缓存&一致性"' \
+  '{"filename":"verify.html","content":"<h1>验证</h1><p>缓存&amp;一致性。</p><p>例如 40% 的事故来自陈旧读。</p>"}'
+expect_http '/api/upload（PDF 分页）' POST '/api/upload' 200 '"page":2' \
+  '{"filename":"verify.pdf","format":"pdf-text","pages":[{"page":1,"text":"摘要\n\n本文研究缓存一致性。"},{"page":2,"text":"实验显示命中率达到 92.4%。"}]}'
 expect_http '/api/compile（离线）' POST '/api/compile' 200 '"edsl"' \
   '{"text":"缓存会过期。\n\n因此需要 TTL。\n\n例如实验显示陈旧读降到 0.05%。","title":"验证样例","mode":"offline"}'
 expect_http '/api/propagate' POST '/api/propagate' 200 '"affected"' \
@@ -114,6 +121,10 @@ section '4/4 错误契约'
 expect_http '非法 JSON → 400' POST '/api/compile' 400 '"E_BAD_JSON"' '{bad json'
 expect_http '缺少 text → 400' POST '/api/compile' 400 '"E_EMPTY"' '{}'
 expect_http '未知文档 → 404' GET '/api/doc?id=missing' 404 '"E_NOT_FOUND"'
+expect_http '不支持格式 → 400' POST '/api/upload' 400 '"E_UNSUPPORTED"' \
+  '{"filename":"a.docx","format":"docx","content":"x"}'
+expect_http 'PDF 无文字层 → 422' POST '/api/upload' 422 '"E_NO_TEXT_LAYER"' \
+  '{"filename":"scan.pdf","format":"pdf-text","pages":[{"page":1,"text":""}]}'
 expect_http '短引文 → 200 + 核对失败' POST '/api/gate' 200 '"ok":false' \
   '{"edsl":"(doc t (claim k \"x\" thesis (src p1 \"缓存永不过期\")))","text":"缓存会过期。"}'
 

@@ -1,0 +1,185 @@
+; aura-prism/prism/ingest — 把 md / txt / html / 浏览器抽出的 PDF 分页文本统一成「段落 + 页码 + 小节」。
+; 纯函数；HTML 只做标签剥离与常见实体解码，不引入依赖。
+(export ingest:html->text ingest:paras ingest:pages-paras ingest:pages-text ingest:paras-text
+        ingest:public ingest:outline ingest:scene ingest:detect-format ingest:stem ingest:title
+        ingest:has-text?)
+(require "std/string" all:)
+(require "std/list" all:)
+(require "prism/text" all:)
+
+(define (L v) (cond ((vector? v) (vector->list v)) ((list? v) v) (else (list))))
+
+; ── HTML → 纯文本 ─────────────────────────────────────────
+(define (has-any? s ms) (let ((low (string-downcase s))) (not (null? (filter (lambda (m) (string-contains? low m)) ms)))))
+(define (lt-index s i) (string-index s "<" i))
+(define (gt-index s i) (string-index s ">" i))
+
+(define (closing-tag? raw) (and (> (string-length raw) 0) (= (string-ref raw 0) 47)))
+(define (tag-name raw)
+  (let* ((start (if (closing-tag? raw) 1 0)) (n (string-length raw)))
+    (let loop ((i start))
+      (if (or (>= i n) (= (string-ref raw i) 32) (= (string-ref raw i) 9)
+              (= (string-ref raw i) 47) (= (string-ref raw i) 10))
+          (substring raw start i)
+          (loop (+ i 1))))))
+(define block-tags (list "p" "div" "section" "article" "header" "main" "ul" "ol" "table"
+                         "blockquote" "pre" "tr" "li" "br" "h1" "h2" "h3" "h4" "h5" "h6"))
+(define skip-tags (list "script" "style" "nav" "footer" "noscript" "svg"))
+(define (heading-num name)
+  (if (and (>= (string-length name) 2) (= (string-ref name 0) 104))
+      (let ((d (- (string-ref name 1) 48))) (if (and (>= d 1) (<= d 6)) d 0))
+      0))
+(define (hash-string n) (list->string (map (lambda (i) 35) (iota n))))
+(define (iota n) (let loop ((i 0) (out (list))) (if (>= i n) (reverse out) (loop (+ i 1) (cons i out)))))
+
+(define (strip-html s)
+  (let ((n (string-length s)))
+    (let loop ((i 0) (out (list)))
+      (if (>= i n) (string-join (reverse out) "")
+          (let ((j (lt-index s i)))
+            (if (< j 0)
+                (loop n (cons (substring s i n) out))
+                (let* ((out2 (if (> j i) (cons (substring s i j) out) out))
+                       (k (gt-index s (+ j 1)))
+                       (raw (if (< k 0) "" (string-trim (substring s (+ j 1) k))))
+                       (low (string-downcase raw))
+                       (closing (closing-tag? low))
+                       (name (tag-name low))
+                       (after (if (< k 0) n (+ k 1))))
+                  (cond
+                    ((and (not closing) (not (null? (filter (lambda (x) (string=? x name)) skip-tags))))
+                     (let ((close (string-index s (string-append "</" name) after)))
+                       (if (< close 0) (loop n out2)
+                           (let ((k2 (gt-index s close))) (loop (if (< k2 0) n (+ k2 1)) out2)))))
+                    ((member name (list "h1" "h2" "h3" "h4" "h5" "h6"))
+                     (if closing
+                         (loop after (cons "\n\n" out2))
+                         (loop after (cons (string-append "\n\n" (hash-string (heading-num name)) " ") out2))))
+                    ((string=? name "br") (loop after (cons "\n" out2)))
+                    ((string=? name "li") (if closing (loop after (cons "\n" out2)) (loop after (cons "\n- " out2))))
+                    ((and (member name block-tags) (not (string=? name "li"))) (loop after (cons "\n\n" out2)))
+                    (else (loop after out2))))))))))
+
+(define (decode-entities s)
+  (let* ((a (string-replace s "&nbsp;" " "))
+         (b (string-replace a "&lt;" "<"))
+         (c (string-replace b "&gt;" ">"))
+         (d (string-replace c "&quot;" "\""))
+         (e (string-replace d "&apos;" "'"))
+         (f (string-replace e "&#39;" "'"))
+         (g (string-replace f "&hellip;" "…"))
+         (h (string-replace g "&mdash;" "—"))
+         (i (string-replace h "&ndash;" "–"))
+         (j (string-replace i "&middot;" "·"))
+         (k (string-replace j "&amp;" "&")))
+    k))
+
+(define (ingest:html->text html)
+  (let ((s (if (string? html) (string-replace html "\r" "") "")))
+    (ingest:has-text? (decode-entities (strip-html s)))))
+
+(define (ingest:has-text? s) (if (string=? (string-trim s) "") "" s))
+
+; ── 段落元数据 ────────────────────────────────────────────
+(define (with-defaults p) (list (car p) (cadr p) (caddr p) (if (>= (length p) 4) (cadddr p) "") #f))
+(define (with-page p page) (list (car p) (cadr p) (caddr p) (if (>= (length p) 4) (cadddr p) "") page))
+
+; PDF 抽出的文字通常没有 Markdown #。把「摘要 / 1 引言 / 实验」这类短行识别成小节标题，
+; 避免它被当成正文第一句，同时让后续段落继承 section。
+(define section-words (list "摘要" "abstract" "引言" "introduction" "相关工作" "related work"
+                            "方法" "method" "实验" "experiment" "结论" "conclusion"
+                            "参考文献" "references" "局限" "limitation" "消融" "ablation"))
+(define (head-punct? c)
+  (or (and (>= c 12288) (<= c 12351)) (and (>= c 65280) (<= c 65519))
+      (and (>= c 33) (<= c 47)) (= c 58) (= c 59) (= c 63)))
+(define (no-punct? s)
+  (let loop ((cs (string->list s)))
+    (cond ((null? cs) #t) ((head-punct? (car cs)) #f) (else (loop (cdr cs))))))
+(define (heading-like? t)
+  (and (> (string-length t) 0) (<= (string-length t) 32)
+       (no-punct? t) (has-any? t section-words)))
+(define (apply-sections ps)
+  (let loop ((rest ps) (section "") (out (list)))
+    (if (null? rest) (reverse out)
+        (let* ((p (car rest)) (t (cadr p)) (lvl (caddr p))
+               (prom (and (= lvl 0) (heading-like? t)))
+               (lvl2 (if prom 2 lvl))
+               (sec (cond (prom t) ((> lvl 0) t) (else section))))
+          (loop (cdr rest) sec
+                (cons (list (car p) t lvl2 sec (if (>= (length p) 5) (list-ref p 4) #f)) out))))))
+
+(define (ingest:paras text)
+  (apply-sections (map with-defaults (text:paragraphs (if (string? text) text "")))))
+
+(define (page-text p) (let ((v (hash-ref p "text" ""))) (if (string? v) v "")))
+(define (ingest:pages-text pages)
+  (string-join (map page-text (L pages)) "\n\n"))
+
+; 每个 {@page, text} 先单独分段得到页内段数，再按顺序把全局 pN 映射到页码。
+(define (ingest:pages-paras pages)
+  (apply-sections
+   (let loop ((ps (L pages)) (i 1) (out (list)))
+     (if (null? ps) (reverse out)
+         (let* ((p (car ps)) (page (hash-ref p "page" 0)) (local (text:paragraphs (page-text p))))
+           (let inner ((ls local) (i i) (out out))
+             (if (null? ls) (loop (cdr ps) i out)
+                 (let ((q (car ls)))
+                   (inner (cdr ls) (+ i 1)
+                          (cons (list (string-append "p" (number->string i)) (cadr q) (caddr q)
+                                      (if (>= (length q) 4) (cadddr q) "") page)
+                                out))))))))))
+
+(define (ingest:para-source p)
+  (if (> (caddr p) 0)
+      (string-append (hash-string (caddr p)) " " (cadr p))
+      (cadr p)))
+
+; 由段落列表反向生成规范化文本，供编译与门禁使用：段落数与 pN 完全一致。
+(define (ingest:paras-text paras)
+  (string-join (map ingest:para-source paras) "\n\n"))
+
+(define (ingest:public paras)
+  (map (lambda (p) (hash "id" (car p) "text" (cadr p) "heading" (caddr p)
+                         "section" (list-ref p 3) "page" (list-ref p 4)))
+       paras))
+
+; 标题优先取非「摘要/引言/方法」这类小节标题的第一个标题，其次取第一段正文。
+(define (ingest:title paras fallback)
+  (let* ((heads (filter (lambda (p) (> (caddr p) 0)) paras))
+         (named (filter (lambda (p) (not (has-any? (cadr p) section-words))) heads))
+         (body (filter (lambda (p) (= (caddr p) 0)) paras)))
+    (cond ((not (null? named)) (cadr (car named)))
+          ((not (null? body)) (let ((t (cadr (car body)))) (if (> (string-length t) 40) (substring t 0 40) t)))
+          ((not (null? heads)) (cadr (car heads)))
+          (else (if (string? fallback) fallback "未命名文档")))))
+
+(define (ingest:outline paras)
+  (map (lambda (p) (hash "id" (car p) "level" (caddr p) "title" (cadr p) "page" (list-ref p 4)))
+       (filter (lambda (p) (> (caddr p) 0)) paras)))
+
+(define paper-heads (list "摘要" "abstract" "引言" "introduction" "相关工作" "related work"
+                          "方法" "method" "实验" "experiment" "结论" "conclusion"
+                          "参考文献" "references" "局限" "limitation"))
+(define (ingest:scene text paras)
+  (let* ((heads (filter (lambda (p) (> (caddr p) 0)) paras))
+         (hits (filter (lambda (p) (has-any? (cadr p) paper-heads)) heads)))
+    (cond ((>= (length hits) 3) "paper")
+          ((> (string-length (if (string? text) text "")) 2400) "guided")
+          (else "read"))))
+
+; ── 格式 ──────────────────────────────────────────────────
+(define (ingest:stem filename)
+  (let* ((f (if (string? filename) filename "document")) (i (string-index f "." 0)))
+    (if (< i 0) f (substring f 0 i))))
+
+(define (ingest:detect-format filename format)
+  (let* ((f (if (string? format) (string-downcase (string-trim format)) ""))
+         (name (if (string? filename) (string-downcase filename) "")))
+    (cond ((text:in? f (list "md" "markdown" "txt" "html" "pdf-text")) f)
+          ((string=? f "pdf") "pdf-text")
+          ((not (string=? f "")) "unsupported")
+          ((has-any? name (list ".md" ".markdown")) "md")
+          ((has-any? name (list ".html" ".htm")) "html")
+          ((has-any? name (list ".pdf")) "pdf-text")
+          ((has-any? name (list ".txt")) "txt")
+          (else "unsupported"))))

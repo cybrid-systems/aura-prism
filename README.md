@@ -44,6 +44,8 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 - **状态在 URL**：`#/read/<doc>?scene=paper&view=paper&p=3`，刷新与分享不丢位置。
 - 点任意解释内容，左侧原文滚动并高亮对应句子；假设撤回推演仍在论证图中。
 
+上传入口支持 Markdown / TXT / HTML / PDF：HTML 在服务端剥离标签并解码常见实体；PDF 的文字层在浏览器端用随仓库提供的 PDF.js 抽取（`web/vendor/pdfjs/`），按页带页码上传，服务端不会接收二进制。长文档超过 12000 字时按段落分块编译、合并后对完整原文重跑门禁。
+
 内置 5 篇原创示例：分布式缓存一致性（技术）、深度阅读与碎片信息（随笔）、先做单体 vs 第一天就拆服务（对照 diff），以及一篇带模拟页码的中文技术论文（论文精读）。
 
 ## EDSL
@@ -82,6 +84,7 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 | GET | `/api/doc/:id` | 样例的 EDSL 源码、规范化文档、段落、门禁报告（也支持 `/api/doc?id=`） |
 | GET | `/api/dev/version` | 页面资源摘要，用于开发时自动刷新 |
 | POST | `/api/compile` | `{text, title?, mode: auto\|offline\|llm}` → EDSL + 门禁 + 文档 |
+| POST | `/api/upload` | `{filename, format: md\|txt\|html\|pdf-text, content?, pages?, title?, mode?}` → 编译结果 + `source` + `outline` + 带 `page` / `section` 的段落 |
 | POST | `/api/propagate` | `{doc, disabled: [id...]}` → 受影响节点（collapsed / weakened） |
 | POST | `/api/diff` | `{a, b}` → 共同概念 / 一致 / 冲突 / 独有 |
 | POST | `/api/gate` | `{edsl, text}` → 门禁报告 |
@@ -98,6 +101,8 @@ prism/text.aura        段落 / 句子切分、相似度
 prism/gate.aura        溯源门禁 + 规则白名单解释器
 prism/reason.aura      假设传播 + 语义 diff
 prism/extract.aura     离线结构抽取器
+prism/ingest.aura      HTML 剥离、PDF 分页文本、小节与页码元数据
+prism/chunk.aura       长文档分块编译、节点前缀与跨块概念合并
 prism/compile.aura     双模式编译（DeepSeek / 离线）
 prism/library.aura     内置样例
 prism/server.aura      std/webhook 路由
@@ -105,6 +110,7 @@ samples/               原创示例文章 (.md) + 预编译 EDSL (.aura)
 web/index.html         单页阅读器入口
 web/app.css            阅读器样式（浅色/深色跟随系统）
 web/app.js             阅读器状态机与视图
+web/vendor/pdfjs/      PDF.js legacy 构建（浏览器端抽取文字层，含 Apache-2.0 LICENSE）
 scripts/verify.sh      一条命令完成测试、启动、接口冒烟与浏览器冒烟
 tests/                 aura test 用例与 golden
 ```

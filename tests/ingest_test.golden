@@ -1,0 +1,18 @@
+(html 
+
+# 标题
+
+
+
+缓存&一致性。
+
+
+
+例如 40% 的事故来自陈旧读。
+
+)
+(html-paras ((p1 标题 1 标题) (p2 缓存&一致性。 0 标题) (p3 例如 40% 的事故来自陈旧读。 0 标题)))
+(pdf-paras ((p1 摘要 2 摘要 1) (p2 本文研究缓存一致性。 0 摘要 1) (p3 实验显示命中率达到 92.4%。 0 摘要 2)))
+(scene read)
+(empty-pages ())
+(chunk offline-chunked 2 #t nodes 51 unique 51 relations 78)

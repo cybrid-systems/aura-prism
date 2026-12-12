@@ -9,6 +9,8 @@
 (require "prism/compile" all:)
 (require "prism/library" all:)
 (require "prism/text" all:)
+(require "prism/ingest" all:)
+(require "prism/chunk" all:)
 
 (define *lib* (list))
 (define *root* "web")
@@ -34,21 +36,23 @@
 (define (j-lit s i n lit)
   (let ((l (string-length lit)))
     (if (and (<= (+ i l) n) (string=? (substring s i (+ i l)) lit)) (+ i l) #f)))
+; 用 string-index 跳到下一个引号或反斜杠，避免对长文本逐字符递归（PairHeap 会耗尽）。
 (define (j-string s i n)
   (if (not (and (< i n) (= (string-ref s i) 34))) #f
       (let loop ((k (+ i 1)))
-        (cond ((>= k n) #f)
-              ((= (string-ref s k) 34) (+ k 1))
-              ((< (string-ref s k) 32) #f)
-              ((= (string-ref s k) 92)
-               (if (>= (+ k 1) n) #f
-                   (let ((e (string-ref s (+ k 1))))
-                     (cond ((text:in? e (list 34 92 47 98 102 110 114 116)) (loop (+ k 2)))
-                           ((and (= e 117) (<= (+ k 6) n)
-                                 (j-hex? (string-ref s (+ k 2))) (j-hex? (string-ref s (+ k 3)))
-                                 (j-hex? (string-ref s (+ k 4))) (j-hex? (string-ref s (+ k 5)))) (loop (+ k 6)))
-                           (else #f)))))
-              (else (loop (+ k 1)))))))
+        (if (>= k n) #f
+            (let* ((q (string-index s "\"" k)) (b (string-index s "\\" k))
+                   (next (cond ((< q 0) b) ((< b 0) q) ((< q b) q) (else b))))
+              (cond ((< next 0) #f)
+                    ((= (string-ref s next) 34) (+ next 1))
+                    (else
+                     (if (>= (+ next 1) n) #f
+                         (let ((e (string-ref s (+ next 1))))
+                           (cond ((text:in? e (list 34 92 47 98 102 110 114 116)) (loop (+ next 2)))
+                                 ((and (= e 117) (<= (+ next 6) n)
+                                       (j-hex? (string-ref s (+ next 2))) (j-hex? (string-ref s (+ next 3)))
+                                       (j-hex? (string-ref s (+ next 4))) (j-hex? (string-ref s (+ next 5)))) (loop (+ next 6)))
+                                 (else #f)))))))))))
 (define (j-number s i n)
   (let* ((k0 (if (and (< i n) (= (string-ref s i) 45)) (+ i 1) i)))
     (if (not (and (< k0 n) (j-digit? (string-ref s k0)))) #f
@@ -124,7 +128,7 @@
         (else #f)))
 
 (define (h-health req)
-  (json-out 200 (hash "ok" #t "service" "aura-prism" "version" "0.2.0" "samples" (length *lib*)
+  (json-out 200 (hash "ok" #t "service" "aura-prism" "version" "0.3.0" "samples" (length *lib*)
                       "llm" (if (compile:llm-ready?) (compile:model) #f)
                       "live_reload" #t)))
 
@@ -163,6 +167,102 @@
                                                      "chars" (string-length text) "attempts" (hash-ref r "attempts" 0)
                                                      "notes" (hash-ref r "notes" (gate:arr (list)))))
                          (json-out 200 r))))))))))
+
+(define (upload-result text paras title mode)
+  (if (> (string-length text) chunk:threshold)
+      (let ((r (chunk:compile paras text title mode)))
+        (if r
+            (list 'ok r)
+            (list 'err (api-err 500 "E_GATE_FAILED" "长文合并后没有通过原文核对。" "换一份篇幅较短的文件，或改用离线模式重试。"))))
+      (let* ((t0 (monotonic-ms)) (r (compile:run text title mode)) (ms (- (monotonic-ms) t0)))
+        (if (hash-ref r "error" #f)
+            (list 'err (api-err 400 "E_EMPTY" (hash-ref r "error") "换一段非空文字再试。"))
+            (begin
+              (hash-set! r "paragraphs" (ingest:public paras))
+              (hash-set! r "debug" (hash "mode" (hash-ref r "mode" "offline") "elapsed_ms" ms
+                                          "chars" (string-length text) "attempts" (hash-ref r "attempts" 0)
+                                          "notes" (hash-ref r "notes" (gate:arr (list)))))
+              (list 'ok r))))))
+
+(define (decorate-upload r filename format page-count text paras elapsed)
+  (hash-set! r "text" text)
+  (hash-set! r "source" (hash "filename" filename "format" format "pages" page-count "chars" (string-length text)))
+  (hash-set! r "outline" (gate:arr (ingest:outline paras)))
+  (hash-set! r "scene" (ingest:scene text paras))
+  (if (not (hash-ref r "debug" #f))
+      (hash-set! r "debug" (hash "mode" (hash-ref r "mode" "offline") "elapsed_ms" elapsed
+                                  "chars" (string-length text) "attempts" (hash-ref r "attempts" 0)
+                                  "notes" (hash-ref r "notes" (gate:arr (list))))))
+  r)
+
+(define (finish-upload text paras title mode filename format page-count)
+  (let* ((tt (if (string=? (string-trim title) "") (ingest:title paras filename) title))
+         (t0 (monotonic-ms)) (res (upload-result text paras tt mode)) (ms (- (monotonic-ms) t0)))
+    (if (eq? (car res) 'err)
+        (cadr res)
+        (let ((out (decorate-upload (cadr res) filename format page-count text paras ms)))
+          (if (not (hash-ref out "title" #f)) (hash-set! out "title" tt))
+          (json-out 200 out)))))
+
+; 上传会做分块编译与合并，同一时间只跑一个，避免并发大对象耗尽运行时 PairHeap。
+(define *upload-busy* #f)
+(define (with-upload-lock thunk)
+  (let loop ()
+    (if *upload-busy*
+        (begin (fiber:sleep 20) (loop))
+        (begin
+          (set! *upload-busy* #t)
+         (let ((r (try (thunk)
+                       (catch (e) (api-err 500 "E_INTERNAL" "上传处理失败。" "换一份文件重试；若持续失败，请查看启动日志。")))))
+            (set! *upload-busy* #f)
+            r)))))
+
+(define (h-upload req) (with-upload-lock (lambda () (h-upload* req))))
+
+(define (h-upload* req)
+  (let ((rd (read-json req)))
+    (if (eq? (car rd) 'err) (bad-json)
+        (let* ((o (cadr rd))
+               (filename (let ((v (hash-ref o "filename" ""))) (if (string? v) v "document")))
+               (format (ingest:detect-format filename (hash-ref o "format" "")))
+               (content (hash-ref o "content" #f))
+               (pages (L (hash-ref o "pages" (list))))
+               (title (let ((v (hash-ref o "title" ""))) (if (string? v) v "")))
+               (mode (let ((v (hash-ref o "mode" "auto"))) (if (string? v) v "auto"))))
+          (cond
+            ((not (text:in? format (list "md" "txt" "html" "pdf-text")))
+             (api-err 400 "E_UNSUPPORTED" (string-append "不支持的文件格式：" filename)
+                      "支持 .md / .txt / .html / 有文字层的 .pdf。"))
+            ((not (text:in? mode (list "auto" "offline" "llm")))
+             (api-err 400 "E_UNSUPPORTED" (string-append "不支持的编译模式：" mode) "mode 只能是 auto / offline / llm。"))
+            ((string=? format "pdf-text")
+             (cond
+               ((or (null? pages) (not (null? (filter (lambda (p) (not (hash? p))) pages))))
+                (api-err 422 "E_NO_TEXT_LAYER" "这份 PDF 没有检测到可提取的文字层。" "可能是扫描件。换一份带文字层的 PDF，或直接粘贴文字。"))
+               (else
+                (let ((text (ingest:pages-text pages)))
+                  (cond
+                    ((= (string-length (string-trim text)) 0)
+                     (api-err 422 "E_NO_TEXT_LAYER" "这份 PDF 没有检测到可提取的文字层。" "可能是扫描件。换一份带文字层的 PDF，或直接粘贴文字。"))
+                    ((> (string-length text) 200000)
+                     (api-err 413 "E_TOO_LARGE" "PDF 文本超过 20 万字上限。" "按章节拆成多个文件上传。"))
+                    (else
+                     (let* ((paras (ingest:pages-paras pages))
+                            (ptext (ingest:paras-text paras)))
+                       (finish-upload ptext paras title mode filename format (length pages)))))))))
+            ((not (string? content))
+             (api-err 400 "E_EMPTY" "缺少文件内容。" "把文件文本放进 content，或上传文件让前端读取。"))
+            (else
+             (let* ((text0 (if (string=? format "html") (ingest:html->text content) content))
+                    (text (if (string? text0) text0 "")))
+               (cond
+                 ((= (string-length (string-trim text)) 0)
+                  (api-err 400 "E_EMPTY" "文件里没有可读取的文字。" "换一份有正文的文件，或直接粘贴文字。"))
+                 ((> (string-length text) 200000)
+                  (api-err 413 "E_TOO_LARGE" "文本超过 20 万字上限。" "按章节拆成多个文件上传。"))
+                 (else
+                  (let ((paras (ingest:paras text)))
+                    (finish-upload text paras title mode filename format 1)))))))))))
 
 (define (h-propagate req)
   (let ((rd (read-json req)))
@@ -234,10 +334,13 @@
   (let ((body (asset-body rel)))
     (hash "name" rel "size" (string-length body) "hash" (djb2 body))))
 (define (h-dev-version req)
-  (let* ((rels (list "index.html" "app.css" "app.js"))
+  (let* ((rels (list "index.html" "app.css" "app.js" "vendor/pdfjs/pdf.min.mjs" "vendor/pdfjs/pdf.worker.min.mjs"))
          (files (map asset-summary rels))
          (all (string-join (map (lambda (f) (hash-ref f "hash")) files) ":")))
     (json-out 200 (hash "ok" #t "hash" (djb2 all) "files" (gate:arr files)))))
+
+; 每个请求一个 arena，请求结束整块回收，避免长文编译的临时对象拖垮 PairHeap。
+(define (wrap h) (lambda (req) (with-request-arena (lambda () (h req)))))
 
 (define (server:start cfg)
   (set! *lib* (library:load (hash-ref cfg "samples")))
@@ -248,16 +351,19 @@
     (webhook:route! s "/index.html" (list "GET") (lambda (req) (asset-out "index.html" "text/html; charset=utf-8")) (hash "public" #t))
     (webhook:route! s "/app.css" (list "GET") (lambda (req) (asset-out "app.css" "text/css; charset=utf-8")) (hash "public" #t))
     (webhook:route! s "/app.js" (list "GET") (lambda (req) (asset-out "app.js" "text/javascript; charset=utf-8")) (hash "public" #t))
+    (webhook:route! s "/vendor/pdfjs/pdf.min.mjs" (list "GET") (lambda (req) (asset-out "vendor/pdfjs/pdf.min.mjs" "text/javascript; charset=utf-8")) (hash "public" #t))
+    (webhook:route! s "/vendor/pdfjs/pdf.worker.min.mjs" (list "GET") (lambda (req) (asset-out "vendor/pdfjs/pdf.worker.min.mjs" "text/javascript; charset=utf-8")) (hash "public" #t))
     (webhook:route! s "/favicon.ico" (list "GET") (lambda (req) (hash "status" 204 "body" "")) (hash "public" #t))
-    (webhook:route! s "/api/health" (list "GET") h-health (hash "public" #t))
-    (webhook:route! s "/api/dev/version" (list "GET") h-dev-version (hash "public" #t))
-    (webhook:route! s "/api/samples" (list "GET") h-samples (hash "public" #t))
-    (webhook:route! s "/api/doc" (list "GET") h-doc (hash "public" #t))
-    (for-each (lambda (e) (webhook:route! s (string-append "/api/doc/" (hash-ref e "id")) (list "GET") h-doc (hash "public" #t))) *lib*)
-    (webhook:route! s "/api/compile" (list "POST") h-compile (hash "public" #t))
-    (webhook:route! s "/api/propagate" (list "POST") h-propagate (hash "public" #t))
-    (webhook:route! s "/api/diff" (list "POST") h-diff (hash "public" #t))
-    (webhook:route! s "/api/gate" (list "POST") h-gate (hash "public" #t))
-    (webhook:route! s "/api/model" (list "POST") h-model (hash "public" #t))
+    (webhook:route! s "/api/health" (list "GET") (wrap h-health) (hash "public" #t))
+    (webhook:route! s "/api/dev/version" (list "GET") (wrap h-dev-version) (hash "public" #t))
+    (webhook:route! s "/api/samples" (list "GET") (wrap h-samples) (hash "public" #t))
+    (webhook:route! s "/api/doc" (list "GET") (wrap h-doc) (hash "public" #t))
+    (for-each (lambda (e) (webhook:route! s (string-append "/api/doc/" (hash-ref e "id")) (list "GET") (wrap h-doc) (hash "public" #t))) *lib*)
+    (webhook:route! s "/api/compile" (list "POST") (wrap h-compile) (hash "public" #t))
+    (webhook:route! s "/api/upload" (list "POST") (wrap h-upload) (hash "public" #t))
+    (webhook:route! s "/api/propagate" (list "POST") (wrap h-propagate) (hash "public" #t))
+    (webhook:route! s "/api/diff" (list "POST") (wrap h-diff) (hash "public" #t))
+    (webhook:route! s "/api/gate" (list "POST") (wrap h-gate) (hash "public" #t))
+    (webhook:route! s "/api/model" (list "POST") (wrap h-model) (hash "public" #t))
     (webhook:start! s)
     s))
