@@ -288,3 +288,19 @@ kbd{font:11px/1 ui-monospace,Menlo,monospace;padding:2px 5px;border:1px solid va
 .ws-item{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:9px;padding:9px 10px;background:var(--surface)}
 .ws-item:hover{border-color:var(--border-strong)}
 @media (max-width:600px){.workspace-modal{width:100vw;border-radius:0}}
+/* typography / overflow hardening */
+body{overflow-wrap:break-word;word-break:normal}
+.source-body{line-break:strict;text-wrap:pretty;overflow-wrap:anywhere}
+.doc-title{min-width:0;flex:1;display:flex;align-items:center;gap:8px;overflow:hidden}
+.doc-title .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card,.item,.chat-msg,.chat-explain,.followup-panel,.modal{min-width:0;overflow-wrap:anywhere}
+.result-table{display:block;width:100%;overflow-x:auto;border-collapse:collapse}
+.result-table td,.result-table th{white-space:normal}
+.graph-inner text{pointer-events:none}
+@media (max-width:600px){
+ .topbar{gap:6px;padding:8px 10px}
+ .scene-badge{display:none}
+ .source-inner{padding:22px 16px 30vh}
+ .canvas-head{padding:10px}
+ .doc-title{max-width:calc(100vw - 150px)}
+}

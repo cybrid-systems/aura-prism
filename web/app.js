@@ -45,8 +45,8 @@ const S = {
 };
 
 /* ── network ─────────────────────────────────────────────── */
-// aura 0.3.9 的 json-parse 在非法 JSON 上可能静默返回损坏对象，见 cybrid-systems/aura#5914。
-// 这里仍把 " 写成 \\u0022（合法 JSON），同时校验响应必须是对象，避免把损坏结果当成功。
+// 服务端已先用严格 JSON 语法扫描，规避 aura 0.3.9 json-parse 对非法输入的静默损坏（cybrid-systems/aura#5914）。
+// 客户端仍把已转义引号写成合法 JSON 的 \u0022 作为低成本防护，并校验响应必须是对象。
 const safeJSON = (o) => JSON.stringify(o).replace(/\\(.)/g, (m, c) => (c === '"' ? '\\u0022' : m));
 async function api(path, body, opts = {}) {
   const method = body === undefined ? 'GET' : 'POST';

@@ -175,10 +175,12 @@ expect_http '短引文 → 200 + 核对失败' POST '/api/gate' 200 '"ok":false'
 
 if command -v node >/dev/null 2>&1 && [ -f "$ROOT/e2e/smoke.mjs" ]; then
   if (cd "$ROOT/e2e" && node -e "require('playwright')" >/dev/null 2>&1); then
-    if (cd "$ROOT" && BASE_URL="$BASE" node e2e/smoke.mjs) 2>&1 | tail -30; then
+    if (cd "$ROOT" && BASE_URL="$BASE" node e2e/smoke.mjs >"$TMP/e2e.log" 2>&1); then
       ok '浏览器冒烟'
+      grep '^E2E:' "$TMP/e2e.log" || true
     else
       bad '浏览器冒烟'
+      tail -40 "$TMP/e2e.log"
     fi
   else
     skip '浏览器冒烟（e2e 依赖未安装：cd e2e && npm install）'

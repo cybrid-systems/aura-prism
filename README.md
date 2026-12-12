@@ -26,6 +26,8 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 
 **前端热加载**：`/`、`/index.html`、`/app.css`、`/app.js` 每次请求都从 `web/` 读取（`Cache-Control: no-store`），改完刷新浏览器即可，无需重启。静态路由是硬编码白名单，不能读取 `web/` 之外的文件。`/api/dev/version` 返回页面资源的摘要；本机开发时前端会轮询它，发现资源变化自动刷新。Aura 后端改动仍需重启。
 
+**浏览器 E2E**：`./scripts/e2e.sh` 会自动安装 `e2e/` 依赖、起一个临时服务并在真实 Chromium 里跑完整回归（首屏、论文、机制沙盒、时间线、逐段伴读、对话、PDF、工作区、窄屏）；`scripts/verify.sh` 在依赖已安装时会自动带上这一步。
+
 **错误契约**：所有 `/api/*` 错误返回
 `{"ok":false,"error":{"code":"E_BAD_JSON","message":"…中文…","hint":"…下一步…"}}`。
 常见机器码：`E_BAD_JSON`、`E_EMPTY`、`E_TOO_LARGE`、`E_UNSUPPORTED`、`E_NOT_FOUND`、`E_GATE_FAILED`、`E_LLM_FAILED`。非法 JSON 返回结构化 400，不是 500；成功响应沿用原有字段。
@@ -154,6 +156,10 @@ web/app.css            阅读器样式（浅色/深色跟随系统）
 web/app.js             阅读器状态机与视图
 web/vendor/pdfjs/      PDF.js legacy 构建（浏览器端抽取文字层，含 Apache-2.0 LICENSE）
 scripts/verify.sh      一条命令完成测试、启动、接口冒烟与浏览器冒烟
+scripts/e2e.sh         真实 Chromium E2E（自动装 e2e 依赖并起临时服务）
+e2e/                   Playwright 回归、固定 PDF fixture 与截图（node_modules/screenshots 已忽略）
+scripts/e2e.sh         真实 Chromium E2E（自动装 e2e 依赖并起临时服务）
+e2e/                   Playwright 回归、固定 PDF fixture 与截图（node_modules/screenshots 已忽略）
 tests/                 aura test 用例与 golden
 ```
 

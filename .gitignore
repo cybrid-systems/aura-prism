@@ -3,3 +3,6 @@ dist/
 aura.lock.local
 
 .prism-workspace/
+
+e2e/node_modules/
+e2e/screenshots/
