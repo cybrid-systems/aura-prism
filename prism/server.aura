@@ -18,6 +18,7 @@
 (require "prism/explain" all:)
 (require "prism/store" all:)
 (require "prism/export" all:)
+(require "prism/focus" all:)
 
 (define *lib* (list))
 (define *root* "web")
@@ -138,7 +139,7 @@
         (else #f)))
 
 (define (h-health req)
-  (json-out 200 (hash "ok" #t "service" "aura-prism" "version" "0.3.0" "samples" (length *lib*)
+  (json-out 200 (hash "ok" #t "service" "aura-prism" "version" "0.4.0" "samples" (length *lib*)
                       "llm" (if (compile:llm-ready?) (compile:model) #f)
                       "live_reload" #t)))
 
@@ -384,6 +385,44 @@
 
 (define (h-session-list req) (session-out (session:list)))
 
+; ── 逐段构图：唯一核心场景的纯函数单步构图 ───────────────────
+(define (focus-out r)
+  (if (hash-ref r "error" #f)
+      (api-err (cond ((string=? (hash-ref r "error") "E_NOT_FOUND") 404)
+                     ((string=? (hash-ref r "error") "E_GATE_FAILED") 422)
+                     ((string=? (hash-ref r "error") "E_INTERNAL") 500)
+                     (else 400))
+               (hash-ref r "error") (hash-ref r "message" "") (hash-ref r "hint" ""))
+      (json-out 200 r)))
+
+(define (h-focus-new req)
+  (let ((rd (read-json req)))
+    (if (eq? (car rd) 'err) (bad-json)
+        (let* ((o (cadr rd)) (title (hash-ref o "title" "")) (mode (hash-ref o "mode" "auto")))
+          (focus-out (focus:new (if (string? title) title "") (if (string? mode) mode "auto")))))))
+
+(define (h-focus-step req)
+  (let ((rd (read-json req)))
+    (if (eq? (car rd) 'err) (bad-json)
+        (let* ((o (cadr rd))
+               (text (hash-ref o "text" #f))
+               (n (hash-ref o "n" #f))
+               (drafts (hash-ref o "drafts" (list)))
+               (prev-id (hash-ref o "prev_main_id" ""))
+               (prev-title (hash-ref o "prev_main_title" ""))
+               (clusters (hash-ref o "clusters" (list)))
+               (summary (hash-ref o "summary" ""))
+               (mode (let ((v (hash-ref o "mode" "auto"))) (if (string? v) v "auto"))))
+          (cond ((not (string? text)) (api-err 400 "E_EMPTY" "缺少 text 字段。" "把一段原文放进 text。"))
+                ((< (string-length (string-trim text)) 6) (api-err 400 "E_TOO_SHORT" "这一段太短了。" "至少 6 个字，最好是一段完整的话。"))
+                ((not (number? n)) (api-err 400 "E_BAD_JSON" "缺少 n 字段。" "n 是这一段的段号。"))
+                ((< n 1) (api-err 400 "E_BAD_JSON" "n 必须是正整数。" "从第 1 段开始。"))
+                ((not (or (vector? drafts) (list? drafts))) (api-err 400 "E_BAD_JSON" "drafts 必须是数组。" "草稿由服务端生成时可省略。"))
+                ((not (or (vector? clusters) (list? clusters))) (api-err 400 "E_BAD_JSON" "clusters 必须是数组。" "clusters 由上一段返回。"))
+                (else (focus-out (focus:step text n drafts prev-id prev-title clusters summary mode))))))))
+
+(define (h-focus-example req) (json-out 200 (focus:example)))
+
 (define (explain-out r)
   (if (hash-ref r "error" #f)
       (api-err (cond ((string=? (hash-ref r "error") "E_NOT_FOUND") 404)
@@ -567,6 +606,9 @@
     (webhook:route! s "/api/session/append" (list "POST") h-session-append (hash "public" #t))
     (webhook:route! s "/api/session/undo" (list "POST") h-session-undo (hash "public" #t))
     (webhook:route! s "/api/session/list" (list "POST") h-session-list (hash "public" #t))
+    (webhook:route! s "/api/focus/new" (list "POST") (wrap h-focus-new) (hash "public" #t))
+    (webhook:route! s "/api/focus/step" (list "POST") (wrap h-focus-step) (hash "public" #t))
+    (webhook:route! s "/api/focus/example" (list "GET") (wrap h-focus-example) (hash "public" #t))
     (webhook:route! s "/api/workspace/save" (list "POST") h-workspace-save (hash "public" #t))
  (webhook:route! s "/api/workspace/get" (list "POST") h-workspace-get (hash "public" #t))
  (webhook:route! s "/api/workspace/list" (list "POST") h-workspace-list (hash "public" #t))

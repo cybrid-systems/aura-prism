@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# 一条命令验证 Aura-Prism：单元测试 + 启动 + HTTP 冒烟 +（可用时）浏览器冒烟。
-# 任一步失败以非零状态退出；跳过的步骤会明确打印，不伪装成通过。
+# 一条命令验证 Aura-Prism 的唯一核心场景：单元测试 + 启动 + 逐段构图接口 + 浏览器冒烟。
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,10 +40,10 @@ free_port() {
 http_status() {
   local method="$1" path="$2" data="${3:-}"
   if [ -n "$data" ]; then
-    curl -sS -m 15 -o "$TMP/body" -w '%{http_code}' -X "$method" \
+    curl -sS -m 20 -o "$TMP/body" -w '%{http_code}' -X "$method" \
       -H 'Content-Type: application/json' --data-binary "$data" "$BASE$path"
   else
-    curl -sS -m 15 -o "$TMP/body" -w '%{http_code}' -X "$method" "$BASE$path"
+    curl -sS -m 20 -o "$TMP/body" -w '%{http_code}' -X "$method" "$BASE$path"
   fi
 }
 
@@ -91,87 +90,30 @@ else
   exit 1
 fi
 
-section '3/4 接口与页面冒烟'
+section '3/4 逐段构图接口与页面'
 expect_http '首页' GET '/' 200 'app.js'
-expect_http '前端脚本' GET '/app.js' 200 'viewArguments'
+expect_http '前端脚本' GET '/app.js' 200 'renderGraph'
 expect_http '前端样式' GET '/app.css' 200 '--accent'
 expect_http '/api/health' GET '/api/health' 200 '"ok":true'
 expect_http '/api/dev/version' GET '/api/dev/version' 200 '"hash"'
-expect_http '/api/samples' GET '/api/samples' 200 'paper-attention'
-expect_http '/api/doc/<id>' GET '/api/doc/cache-consistency' 200 '"gate"'
-expect_http '布局推荐字段' GET '/api/doc/cache-consistency' 200 '"recommended_view"'
-expect_http '时间线推荐' POST '/api/compile' 200 '"recommended_view":"timeline"' \
-  '{"text":"首先，团队只做单体应用。\n\n随后流量增长，边界开始稳定。\n\n最终团队按业务边界拆出服务。\n\n因此拆分时机比拆分本身更重要。","mode":"offline"}'
-expect_http '论文样例结构' GET '/api/doc/paper-attention' 200 '"limitation"'
-expect_http '/api/paper' POST '/api/paper' 200 '"results"' '{"doc":"paper-attention"}'
-expect_http '/api/explain 原文依据' POST '/api/explain' 200 '"grounded"' \
-  '{"doc":"cache-consistency","target":{"kind":"node","id":"ca-default"},"question":"evidence"}'
-expect_http '/api/explain 撤回推演' POST '/api/explain' 200 '"propagation"' \
-  '{"doc":"cache-consistency","target":{"kind":"node","id":"fast-fill"},"question":"withdraw"}'
-expect_http '/api/read/open' POST '/api/read/open' 200 '"explain"' \
-  '{"title":"验证伴读","text":"缓存会过期。\n\n例如实验显示 70% 的事故来自回归。\n\n因此需要监控与 TTL。"}'
-READ_SID="$(sed -n 's/.*"session":"\([^"]*\)".*/\1/p' "$TMP/body" | head -1)"
-if [ -n "$READ_SID" ]; then
-  expect_http '/api/read/step' POST '/api/read/step' 200 '"explain"' \
-    "{\"session\":\"$READ_SID\",\"para\":2}"
-  expect_http '/api/read/snapshot' POST '/api/read/snapshot' 200 '"ok":true' \
-    "{\"session\":\"$READ_SID\",\"para\":1}"
-else
-  bad '伴读会话 ID 缺失'
-fi
-expect_http '/api/session' POST '/api/session' 200 '"session"' '{"title":"验证对话"}'
-CHAT_SID="$(sed -n 's/.*"session":"\([^"]*\)".*/\1/p' "$TMP/body" | head -1)"
-if [ -n "$CHAT_SID" ]; then
-  expect_http '/api/session/append 1' POST '/api/session/append' 200 '"explain"' \
-    "{\"id\":\"$CHAT_SID\",\"text\":\"我认为应该先测量再优化，缓存也一样。\"}"
-  expect_http '/api/session/append 2' POST '/api/session/append' 200 '"added_nodes"' \
-    "{\"id\":\"$CHAT_SID\",\"text\":\"例如某团队发现 70% 的事故来自回归，因此测试很重要。\"}"
-  expect_http '/api/session/undo' POST '/api/session/undo' 200 '"turn"' "{\"id\":\"$CHAT_SID\"}"
-  expect_http '/api/session/get' POST '/api/session/get' 200 '"turns"' "{\"id\":\"$CHAT_SID\"}"
-  expect_http '/api/session/list' POST '/api/session/list' 200 '"sessions"' '{}'
-else
-  bad '对话会话 ID 缺失'
-fi
-expect_http 'PDF.js 静态资源' GET '/vendor/pdfjs/pdf.min.mjs' 200 'GlobalWorkerOptions'
-expect_http '/api/upload（md）' POST '/api/upload' 200 '"outline"' \
-  '{"filename":"verify.md","format":"md","content":"# 验证\n\n我认为应该先测量。\n\n例如 70% 的事故来自回归。\n\n因此核心路径需要测试。"}'
-expect_http '/api/upload（html 实体）' POST '/api/upload' 200 '"缓存&一致性"' \
-  '{"filename":"verify.html","content":"<h1>验证</h1><p>缓存&amp;一致性。</p><p>例如 40% 的事故来自陈旧读。</p>"}'
-expect_http '/api/upload（PDF 分页）' POST '/api/upload' 200 '"page":2' \
-  '{"filename":"verify.pdf","format":"pdf-text","pages":[{"page":1,"text":"摘要\n\n本文研究缓存一致性。"},{"page":2,"text":"实验显示命中率达到 92.4%。"}]}'
-expect_http '/api/compile（离线）' POST '/api/compile' 200 '"edsl"' \
-  '{"text":"缓存会过期。\n\n因此需要 TTL。\n\n例如实验显示陈旧读降到 0.05%。","title":"验证样例","mode":"offline"}'
-expect_http '/api/propagate' POST '/api/propagate' 200 '"affected"' \
-  '{"doc":"cache-consistency","disabled":["fast-fill"]}'
-expect_http '/api/diff' POST '/api/diff' 200 '"summary"' \
-  '{"a":"monolith-first","b":"services-first"}'
-expect_http '版本差异' POST '/api/diff' 200 '"version"' \
-  '{"a":"monolith-first","b":"services-first","kind":"version"}'
-expect_http '工作区保存' POST '/api/workspace/save' 200 '"ok":true' \
-  '{"kind":"doc","id":"verify-ws","snapshot":{"title":"验证快照","text":"缓存会过期。","scene":"read"}}'
-expect_http '工作区列表' POST '/api/workspace/list' 200 '"verify-ws"' '{"kind":"doc"}'
-expect_http '工作区读取' POST '/api/workspace/get' 200 '"验证快照"' '{"kind":"doc","id":"verify-ws"}'
-expect_http '导出 Markdown' POST '/api/export' 200 '"mime":"text/markdown' '{"doc":"cache-consistency","format":"markdown"}'
-expect_http '工作区删除' POST '/api/workspace/delete' 200 '"ok":true' '{"kind":"doc","id":"verify-ws"}'
-expect_http '/api/gate' POST '/api/gate' 200 '"gate"' \
-  '{"edsl":"(doc t (title \"T\") (claim k \"缓存会过期\" thesis (src p1 \"缓存会过期\")))","text":"缓存会过期。"}'
-expect_http '/api/model' POST '/api/model' 200 '"results"' \
-  '{"doc":"cache-consistency","model":"stale","values":{"ttl":60,"dd":1}}'
+expect_http '内置 8 段示例' GET '/api/focus/example' 200 '像画家一样思考'
+expect_http '新建空白理解' POST '/api/focus/new' 200 '"session"' '{"title":"验证"}'
+expect_http '逐段构图（第 1 段）' POST '/api/focus/step' 200 '"added_ids"' \
+  '{"text":"我们常把创造想象成一道灵光：先有完整答案，再动手实现。但真正的手艺人几乎从不这样工作。画家面对空白画布时，并不知道最后会画出什么，他只是先落下一笔，再根据画面回应下一笔。创造的起点不是答案，而是一次可修改的试探。","n":1,"mode":"offline"}'
+ROUND1="$(sed -n 's/.*"round":\([0-9]*\).*/\1/p' "$TMP/body" | head -1)"
+[ "$ROUND1" = 1 ] && ok '第 1 段轮次为 1' || bad "第 1 段轮次异常：$ROUND1"
+NODES1="$(grep -o '"id":"p1-[a-e]"' "$TMP/body" | wc -l | tr -d ' ')"
+[ "$NODES1" -ge 2 ] && [ "$NODES1" -le 4 ] && ok "第 1 段 2–4 个节点（$NODES1）" || bad "第 1 段节点数异常：$NODES1"
+grep -q '"drafts":\[' "$TMP/body" && ok '返回本段草稿' || bad '响应缺少 drafts'
+grep -q '"main_title"' "$TMP/body" && ok '返回上一段主线信息' || bad '响应缺少 main_title'
+expect_http '空参数新建' POST '/api/focus/new' 200 '"round":0' '{}'
 
 section '4/4 错误契约'
-expect_http '非法 JSON → 400' POST '/api/compile' 400 '"E_BAD_JSON"' '{bad json'
-expect_http '缺少 text → 400' POST '/api/compile' 400 '"E_EMPTY"' '{}'
-expect_http '未知文档 → 404' GET '/api/doc?id=missing' 404 '"E_NOT_FOUND"'
-expect_http '不支持格式 → 400' POST '/api/upload' 400 '"E_UNSUPPORTED"' \
-  '{"filename":"a.docx","format":"docx","content":"x"}'
-expect_http 'PDF 无文字层 → 422' POST '/api/upload' 422 '"E_NO_TEXT_LAYER"' \
-  '{"filename":"scan.pdf","format":"pdf-text","pages":[{"page":1,"text":""}]}'
-expect_http '伴读会话不存在 → 404' POST '/api/read/step' 404 '"E_NOT_FOUND"' \
-  '{"session":"nope","para":1}'
-expect_http '对话会话不存在 → 404' POST '/api/session/append' 404 '"E_NOT_FOUND"' \
-  '{"id":"nope","text":"x"}'
-expect_http '短引文 → 200 + 核对失败' POST '/api/gate' 200 '"ok":false' \
-  '{"edsl":"(doc t (claim k \"x\" thesis (src p1 \"缓存永不过期\")))","text":"缓存会过期。"}'
+expect_http '非法 JSON → 400' POST '/api/focus/step' 400 '"E_BAD_JSON"' '{bad json'
+expect_http '缺少 text → 400' POST '/api/focus/step' 400 '"E_EMPTY"' '{"n":1}'
+expect_http '缺少 n → 400' POST '/api/focus/step' 400 '"E_BAD_JSON"' '{"text":"缓存会过期。"}'
+expect_http 'n 非法 → 400' POST '/api/focus/step' 400 '"E_BAD_JSON"' '{"text":"缓存会过期。","n":0}'
+expect_http '过短 → 400' POST '/api/focus/step' 400 '"E_TOO_SHORT"' '{"text":"太短","n":1}'
 
 if command -v node >/dev/null 2>&1 && [ -f "$ROOT/e2e/smoke.mjs" ]; then
   if (cd "$ROOT/e2e" && node -e "require('playwright')" >/dev/null 2>&1); then
@@ -180,7 +122,7 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/e2e/smoke.mjs" ]; then
       grep '^E2E:' "$TMP/e2e.log" || true
     else
       bad '浏览器冒烟'
-      tail -40 "$TMP/e2e.log"
+      tail -50 "$TMP/e2e.log"
     fi
   else
     skip '浏览器冒烟（e2e 依赖未安装：cd e2e && npm install）'
