@@ -1,5 +1,5 @@
 ; aura-prism/prism/reason — 假设撤回传播 + 两文语义 diff。纯函数、确定性。
-(export reason:propagate reason:diff reason:delta)
+(export reason:propagate reason:diff reason:delta reason:version-diff)
 (require "std/string" all:)
 (require "std/list" all:)
 (require "prism/text" all:)
@@ -83,6 +83,11 @@
           "removed_relations" (gate:arr (map brief-rel removed-rels))
           "changed_relations" (gate:arr changed-rels)
           "conflicts" (gate:arr (map brief-rel conflicts)))))
+
+(define (reason:version-diff a b)
+  (let ((d (reason:diff a b)))
+    (hash-set! d "version" (reason:delta a b))
+    d))
 
 ; ── diff ──
 (define neg-marks (list "不" "没有" "并非" "无需" "无法" "未必" "反对" "别" "避免" "not " "no " "never" "don't" "avoid"))

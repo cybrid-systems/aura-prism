@@ -283,3 +283,8 @@ kbd{font:11px/1 ui-monospace,Menlo,monospace;padding:2px 5px;border:1px solid va
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
+.workspace-modal{width:min(620px,94vw);max-height:82vh;overflow:auto}
+.ws-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.ws-item{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:9px;padding:9px 10px;background:var(--surface)}
+.ws-item:hover{border-color:var(--border-strong)}
+@media (max-width:600px){.workspace-modal{width:100vw;border-radius:0}}

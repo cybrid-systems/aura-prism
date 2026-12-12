@@ -54,6 +54,8 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 
 **图上追问**：点击节点/连线打开追问面板。回答强制分为「原文可验证依据」与「模型外推说明」：每条依据都回查节点 src 与对应段落，伪造引文/不存在节点会被回答门禁降级；「撤回推演」复用确定性传播并展示原因链，「隐含前提」「自定义追问」在无 Key 时说明需要 Live。
 
+**工作区与导出**：文档/对话快照保存为本地 `.prism-workspace/docs/<id>.json`（先写临时文件再替换），刷新或重启后可恢复；可导出 Markdown 摘要、独立 HTML 卡片与当前结构 SVG。两文对照支持内容对照和版本差异，版本模式额外列出新增/删除/变更节点与新关系，冲突关系单独标红。
+
 **内容自适应布局**：文档可声明 `(layout ...)` / `(order ...)` / `(structure ...)`；否则服务端按对照关系占比、`model`、时间线索、概念/主张比例推荐主视图，并在画布顶部说明依据。时间线按声明顺序或原文顺序排列；层级树按 `structure` 或支撑/依赖关系展开。论证图提供缩放、适应窗口与可点击缩略导航。
 
 内置 5 篇原创示例：分布式缓存一致性（技术）、深度阅读与碎片信息（随笔）、先做单体 vs 第一天就拆服务（对照 diff），以及一篇带模拟页码的中文技术论文（论文精读）。
@@ -114,7 +116,12 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 | POST | `/api/session/list` | `{}` → 内存会话列表 |
 | POST | `/api/explain` | `{doc, target, question: evidence\|withdraw\|premises\|free, text?, disabled?}` → grounded / inferred / propagation |
 | POST | `/api/propagate` | `{doc, disabled: [id...]}` → 受影响节点（collapsed / weakened） |
-| POST | `/api/diff` | `{a, b}` → 共同概念 / 一致 / 冲突 / 独有 |
+| POST | `/api/diff` | `{a, b, kind?}`；`kind=version` 额外返回新增/删除/变更节点 |
+| POST | `/api/workspace/save` | `{kind, id, snapshot}` → 本地 JSON 快照 |
+| POST | `/api/workspace/get` | `{kind, id}` → 快照 |
+| POST | `/api/workspace/list` | `{kind}` → 快照列表 |
+| POST | `/api/workspace/delete` | `{kind, id}` → 删除 |
+| POST | `/api/export` | `{doc, format: markdown\|html\|svg}` → `{filename, mime, content}` |
 | POST | `/api/gate` | `{edsl, text}` → 门禁报告 |
 | POST | `/api/model` | `{doc, model, values}` → 规则计算结果 |
 
@@ -136,6 +143,8 @@ prism/layout.aura      内容自适应布局推荐（对照/时间线/层级/机
 prism/explain.aura     图上追问、回答门禁、原文依据与模型外推分离
 prism/read.aura        逐段伴读会话、增量编译、稳定 ID 与历史快照
 prism/session.aura     对话式分段输入：轮次状态、语义合并、撤回
+prism/store.aura       本地工作区 JSON 快照（原子写入 / 列表 / 删除）
+prism/export.aura      Markdown / HTML / SVG 导出
 prism/compile.aura     双模式编译（DeepSeek / 离线）
 prism/library.aura     内置样例
 prism/server.aura      std/webhook 路由

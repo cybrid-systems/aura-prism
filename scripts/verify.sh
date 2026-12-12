@@ -74,7 +74,7 @@ section '2/4 启动服务'
 PORT="$(free_port)"
 BASE="http://127.0.0.1:$PORT"
 printf '  端口 %s\n' "$PORT"
-PORT="$PORT" HOST=127.0.0.1 "$AURA_BIN" run --grant network >"$LOG" 2>&1 &
+PRISM_WORKSPACE="$TMP/workspace" PORT="$PORT" HOST=127.0.0.1 "$AURA_BIN" run --grant network >"$LOG" 2>&1 &
 SERVER_PID=$!
 READY=0
 for _ in $(seq 1 100); do
@@ -145,6 +145,14 @@ expect_http '/api/propagate' POST '/api/propagate' 200 '"affected"' \
   '{"doc":"cache-consistency","disabled":["fast-fill"]}'
 expect_http '/api/diff' POST '/api/diff' 200 '"summary"' \
   '{"a":"monolith-first","b":"services-first"}'
+expect_http '版本差异' POST '/api/diff' 200 '"version"' \
+  '{"a":"monolith-first","b":"services-first","kind":"version"}'
+expect_http '工作区保存' POST '/api/workspace/save' 200 '"ok":true' \
+  '{"kind":"doc","id":"verify-ws","snapshot":{"title":"验证快照","text":"缓存会过期。","scene":"read"}}'
+expect_http '工作区列表' POST '/api/workspace/list' 200 '"verify-ws"' '{"kind":"doc"}'
+expect_http '工作区读取' POST '/api/workspace/get' 200 '"验证快照"' '{"kind":"doc","id":"verify-ws"}'
+expect_http '导出 Markdown' POST '/api/export' 200 '"mime":"text/markdown' '{"doc":"cache-consistency","format":"markdown"}'
+expect_http '工作区删除' POST '/api/workspace/delete' 200 '"ok":true' '{"kind":"doc","id":"verify-ws"}'
 expect_http '/api/gate' POST '/api/gate' 200 '"gate"' \
   '{"edsl":"(doc t (title \"T\") (claim k \"缓存会过期\" thesis (src p1 \"缓存会过期\")))","text":"缓存会过期。"}'
 expect_http '/api/model' POST '/api/model' 200 '"results"' \

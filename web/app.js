@@ -41,7 +41,7 @@ const S = {
   lastDebug: null, paper: null, readSession: null, session: null,
   readSteps: {}, readStep: null, readProgress: 1, readLoading: false, readError: null, readToken: 0, readPrefetch: {},
   sessionTurns: [], sessionPending: false, sessionViewTurn: null, sessionBusy: false,
-  states: {}, diffKey: null, diffError: null, openStep: null, graphScale: 1, recommendDismissed: false, followup: null,
+  states: {}, diffKey: null, diffError: null, openStep: null, graphScale: 1, recommendDismissed: false, followup: null, workspace: null, compareMode: 'content',
 };
 
 /* ── network ─────────────────────────────────────────────── */
@@ -101,6 +101,9 @@ const PATHS = {
   right: '<path d="M9 6l6 6-6 6"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 4v7h-7"/>',
   chat: '<path d="M4 5h16v11H8l-4 4z"/><path d="M8 9h8M8 12h5"/>',
+  save: '<path d="M5 4h12l2 2v14H5z"/><path d="M8 4v6h8V4M8 15h8"/>',
+  folder: '<path d="M3 6h6l2 2h10v10H3z"/><path d="M3 10h18"/>',
+  download: '<path d="M12 4v10m0 0l-4-4m4 4l4-4M5 20h14"/>',
 };
 function icon(name, cls = 'ic') { return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${PATHS[name] || ''}</svg>`; }
 
@@ -734,21 +737,23 @@ function viewConversation(d) {
 
 /* ── compare view ────────────────────────────────────────── */
 function viewCompare(d) {
-  const opts = (sel) => S.samples.map((s) => `<option value="${esc(s.id)}" ${s.id === sel ? 'selected' : ''}>${esc(s.title)}</option>`).join('');
+  const list = [...S.docs.values()].filter((x) => x.doc && !x.session);
+  const opts = (sel) => list.map((s) => `<option value="${esc(s.id)}" ${s.id === sel ? 'selected' : ''}>${esc(docTitle(s))}</option>`).join('');
   const a = S.compareA || S.docId, b = S.compareB || (S.docId === 'monolith-first' ? 'services-first' : 'monolith-first');
-  const key = `${a}|${b}`;
+  const key = `${a}|${b}|${S.compareMode}`;
   if (!S.diffResult && !S.diffLoading && S.diffError !== key) setTimeout(() => loadDiff(a, b), 0);
   let out = '';
   if (S.diffLoading) out = `<div class="card"><div class="skeleton"></div><div class="skeleton" style="width:70%"></div></div>`;
   else if (S.diffResult) out = diffResultHTML(S.diffResult);
-  return `<div class="card tight"><div class="row"><select class="field" id="dA" style="width:auto;flex:1">${opts(a)}</select><span class="mut small">vs</span><select class="field" id="dB" style="width:auto;flex:1">${opts(b)}</select><button class="btn small" data-act="diff-run">对比</button></div></div>${out}`;
+  return `<div class="card tight"><div class="row"><select class="field" id="dA" style="width:auto;flex:1">${opts(a)}</select><span class="mut small">vs</span><select class="field" id="dB" style="width:auto;flex:1">${opts(b)}</select><select class="field" id="diffMode" style="width:auto"><option value="content" ${S.compareMode === 'content' ? 'selected' : ''}>内容对照</option><option value="version" ${S.compareMode === 'version' ? 'selected' : ''}>版本差异</option></select><button class="btn small" data-act="diff-run">对比</button></div></div>${out}`;
 }
 function diffResultHTML(r) {
   const one = (x) => `<div class="item"><span class="k" style="background:${COLORS[x.kind] || 'var(--muted)'}">${KN[x.kind] || x.kind}</span>${esc(x.title)}</div>`;
   const list = (xs, f) => (xs && xs.length ? xs.map(f).join('') : '<div class="empty">（无）</div>');
   const pair = (x, c) => `<div class="item" style="border-left:3px solid ${c}"><div>A：${esc(x.a.title)}</div><div>B：${esc(x.b.title)}</div><div class="mut small">相似度 ${x.score}</div></div>`;
   const s = r.summary || {};
-  return `<div class="card"><div class="big">共同概念 <b>${s.common_concepts || 0}</b> · 一致 <b style="color:var(--conclusion)">${s.agreements || 0}</b> · 冲突 <b class="err">${s.conflicts || 0}</b> · A 独有 ${s.only_a || 0} · B 独有 ${s.only_b || 0}</div></div>
+  const ver = r.version ? `<div class="card"><h3>版本差异</h3><div class="big">新增 <b style="color:var(--conclusion)">${(r.version.added_nodes || []).length}</b> · 删除 <b>${(r.version.removed_nodes || []).length}</b> · 变更 <b>${(r.version.changed_nodes || []).length}</b> · 新关系 ${(r.version.added_relations || []).length}</div>${(r.version.added_nodes || []).map((x) => `<div class="item delta-new"><span class="k" style="background:var(--conclusion)">新增</span>${esc(x.title)}</div>`).join('')}${(r.version.changed_nodes || []).map((x) => `<div class="item delta-changed"><span class="k" style="background:var(--accent)">变更</span>${esc(x.new_title || x.id)}</div>`).join('')}${(r.version.added_relations || []).filter((x) => x.type === 'refutes' || x.type === 'contrasts').map((x) => `<div class="item delta-conflict"><span class="k" style="background:var(--bad)">冲突</span>${esc(x.from)} → ${esc(x.to)}</div>`).join('')}</div>` : '';
+  return `${ver}<div class="card"><div class="big">共同概念 <b>${s.common_concepts || 0}</b> · 一致 <b style="color:var(--conclusion)">${s.agreements || 0}</b> · 冲突 <b class="err">${s.conflicts || 0}</b> · A 独有 ${s.only_a || 0} · B 独有 ${s.only_b || 0}</div></div>
     <div class="row"><div class="col card"><h3>只在 A：${esc(r.a?.title || '')}</h3>${list(r.only_a, one)}<h3 style="margin-top:12px">A 内部张力</h3>${list(r.tensions_a, (t) => `<div class="small mut">${esc(t.from)} ⟷ ${esc(t.to)} ${esc(t.label || '')}</div>`)}</div>
     <div class="col card"><h3>共同概念</h3>${list(r.common_concepts, (x) => `<div class="item">${esc(x.a.title)}${x.a.title !== x.b.title ? ' ≈ ' + esc(x.b.title) : ''}</div>`)}<h3 style="margin-top:12px">冲突 / 对立</h3>${list(r.conflicts, (x) => pair(x, 'var(--bad)'))}</div></div>
     <div class="row"><div class="col card"><h3>一致主张</h3>${list(r.agreements, (x) => pair(x, 'var(--conclusion)'))}</div><div class="col card"><h3>只在 B：${esc(r.b?.title || '')}</h3>${list(r.only_b, one)}</div></div>`;
@@ -757,7 +762,7 @@ async function loadDiff(a, b) {
   S.diffLoading = true; S.diffKey = `${a}|${b}`; render();
   try {
     await Promise.all([ensureDoc(a), ensureDoc(b)]);
-    const r = await api('/api/diff', { a: refOf(S.docs.get(a)), b: refOf(S.docs.get(b)) });
+    const r = await api('/api/diff', { a: refOf(S.docs.get(a)), b: refOf(S.docs.get(b)), kind: S.compareMode });
     S.diffResult = r;
   } catch (e) { setToast(e.message); S.diffResult = null; S.diffError = S.diffKey; }
   S.diffLoading = false; render();
@@ -905,6 +910,77 @@ function applyFollowup() {
   S.prop = prop; S.followup = null; refresh();
 }
 
+function snapshotOf(d) {
+  return { title: docTitle(d), text: d.text || '', edsl: d.edsl || '', gate: d.gate || null,
+    doc: d.doc || null, paragraphs: d.paragraphs || [], source: d.source || null,
+    scene: d.scene || S.scene, paper: d.paper || null,
+    recommended_view: d.recommended_view || null, recommend_reason: d.recommend_reason || null };
+}
+async function saveWorkspace() {
+  const d = doc(); if (!d || !d.doc) { setToast('先打开一份文档。'); return; }
+  const id = String(d.id || 'doc').replace(/[^A-Za-z0-9_-]/g, '-');
+  try {
+    await api('/api/workspace/save', { kind: 'doc', id, snapshot: snapshotOf(d) });
+    setToast('已保存到工作区。');
+    if (S.workspace) openWorkspace();
+  } catch (e) { setToast(e.message + (e.hint ? ' ' + e.hint : '')); }
+}
+async function openWorkspace() {
+  S.workspace = { loading: true, items: [], error: null };
+  renderOverlays();
+  try {
+    const r = await api('/api/workspace/list', { kind: 'doc' });
+    S.workspace = { loading: false, items: r.items || [], error: null };
+  } catch (e) { S.workspace = { loading: false, items: [], error: e.message }; }
+  renderOverlays();
+}
+async function useWorkspace(id) {
+  try {
+    const r = await api('/api/workspace/get', { kind: 'doc', id });
+    const snap = r.snapshot;
+    const nid = uniqueId(snap.id || 'saved');
+    const nd = { ...snap, id: nid, sample: false, saved: true, title: snap.title || '未命名文档',
+      gate: snap.gate || { ok: true, stats: {} }, doc: snap.doc || {}, paragraphs: snap.paragraphs || [], text: snap.text || '' };
+    S.docs.set(nid, nd); S.workspace = null;
+    await openDoc(nid, { scene: nd.scene || 'read' });
+    setToast('已从工作区打开。');
+  } catch (e) { setToast(e.message + (e.hint ? ' ' + e.hint : '')); }
+}
+async function deleteWorkspace(id) {
+  if (!window.confirm('从工作区删除这份快照？')) return;
+  try { await api('/api/workspace/delete', { kind: 'doc', id }); openWorkspace(); setToast('已删除。'); }
+  catch (e) { setToast(e.message); }
+}
+function workspaceHTML() {
+  const w = S.workspace || { loading: false, items: [] };
+  const items = w.loading ? '<div class="skeleton"></div><div class="skeleton" style="width:60%"></div>'
+    : w.error ? `<div class="small err">${esc(w.error)}</div>`
+    : (w.items.length ? w.items.map((x) => `<div class="ws-item"><div class="grow"><b>${esc(x.title)}</b><div class="small mut">${esc(sceneLabel(x.scene))} · ${esc(x.id)}</div></div><button class="btn small" data-act="workspace-use" data-id="${esc(x.id)}">打开</button><button class="btn small ghost" data-act="workspace-del" data-id="${esc(x.id)}">删除</button></div>`).join('') : '<div class="empty">工作区还是空的。打开文档后「保存到工作区」。</div>');
+  return `<div class="scrim" data-act="close-workspace"></div><div class="modal-wrap"><div class="modal workspace-modal" role="dialog" aria-label="工作区"><div class="modal-head"><h2>工作区</h2><span class="grow"></span><button class="tool-btn" data-act="close-workspace">${icon('close')}</button></div><div class="small mut" style="margin-bottom:10px">本地 JSON 快照，刷新或重启服务后仍可恢复。</div><div class="ws-list">${items}</div><div class="row" style="margin-top:14px"><button class="btn primary" data-act="workspace-save">${icon('save')} 保存当前文档</button><button class="btn ghost" data-act="close-workspace">关闭</button></div></div></div>`;
+}
+function downloadFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+async function exportDoc(format) {
+  const d = doc(); if (!d) { setToast('先打开一份文档。'); return; }
+  if (format === 'svg') {
+    const svg = document.querySelector('#graphScroll svg');
+    if (svg) {
+      const content = '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg);
+      downloadFile(docTitle(d).replace(/[^\w\u4e00-\u9fa5-]+/g, '-') + '.svg', content, 'image/svg+xml');
+      setToast('已导出当前结构图。'); return;
+    }
+  }
+  try {
+    const r = await api('/api/export', { doc: refOf(d), format });
+    downloadFile(r.filename || ('aura-prism.' + format), r.content, r.mime);
+    setToast('已导出 ' + (r.filename || format) + '。');
+  } catch (e) { setToast(e.message + (e.hint ? ' ' + e.hint : '')); }
+}
+
 /* ── overlays ────────────────────────────────────────────── */
 function renderOverlays() {
   const o = $('#overlays');
@@ -916,6 +992,7 @@ function renderOverlays() {
   if (S.help) html += helpHTML();
   if (S.paste) html += pasteHTML();
   if (S.followup) html += followupHTML();
+  if (S.workspace) html += workspaceHTML();
   if (S.compiling) html += compileHTML();
   if (S.menu) html += menuHTML();
   if (S.viewMenu) html += viewMenuHTML();
@@ -961,6 +1038,11 @@ function paletteItems() {
   if (S.screen === 'read') for (const v of availableViews()) out.push({ group: '解释视图', label: VIEWS[v].label, act: 'set-view', view: v });
   out.push({ group: '操作', label: '新建对话阅读', icon: 'chat', act: 'new-session' });
   out.push({ group: '操作', label: '上传文档', icon: 'upload', act: 'upload' });
+  out.push({ group: '操作', label: '保存到工作区', icon: 'save', act: 'workspace-save' });
+  out.push({ group: '操作', label: '打开工作区', icon: 'folder', act: 'workspace-open' });
+  out.push({ group: '操作', label: '导出 Markdown', icon: 'download', act: 'export', format: 'markdown' });
+  out.push({ group: '操作', label: '导出 HTML', icon: 'download', act: 'export', format: 'html' });
+  out.push({ group: '操作', label: '导出 SVG', icon: 'download', act: 'export', format: 'svg' });
   out.push({ group: '操作', label: '粘贴文字并解读', icon: 'paste', act: 'paste', kbd: 'P' });
   out.push({ group: '操作', label: S.drawer ? '关闭开发者抽屉' : '打开开发者抽屉', icon: 'code', act: 'drawer', kbd: '⌘I' });
   out.push({ group: '操作', label: '快捷键帮助', icon: 'help', act: 'help', kbd: '?' });
@@ -988,6 +1070,12 @@ function menuHTML() {
     <button class="menu-item" data-act="new-session">${icon('chat')} 新建对话阅读</button>
     <button class="menu-item" data-act="paste">${icon('paste')} 粘贴文字</button>
     <button class="menu-item" data-act="drawer">${icon('code')} 开发者抽屉 <span class="grow"></span><kbd>⌘I</kbd></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" data-act="workspace-save">${icon('save')} 保存到工作区</button>
+    <button class="menu-item" data-act="workspace-open">${icon('folder')} 工作区…</button>
+    <button class="menu-item" data-act="export" data-format="markdown">${icon('download')} 导出 Markdown</button>
+    <button class="menu-item" data-act="export" data-format="html">${icon('download')} 导出 HTML</button>
+    <button class="menu-item" data-act="export" data-format="svg">${icon('download')} 导出 SVG</button>
     <div class="menu-sep"></div>
     <button class="menu-item" data-act="set-scene" data-scene="${S.scene === 'read' ? 'paper' : 'read'}">${icon('book')} 切换为${S.scene === 'read' ? '论文精读' : '普通阅读'}</button>
     <button class="menu-item" data-act="theme">${icon('sun')} 主题：${themeLabel}</button>
@@ -1203,6 +1291,9 @@ function runCommand(i) {
   else if (x.act === 'set-view') { S.view = x.view; refresh(); if (S.view === 'guided') startRead(doc()); }
   else if (x.act === 'new-session') { startConversation(); }
   else if (x.act === 'upload') { pickFile(); }
+  else if (x.act === 'workspace-save') saveWorkspace();
+  else if (x.act === 'workspace-open') { S.palette = false; openWorkspace(); }
+  else if (x.act === 'export') { S.palette = false; exportDoc(x.format); }
   else if (x.act === 'paste') { S.paste = true; renderOverlays(); }
   else if (x.act === 'drawer') { S.drawer = !S.drawer; renderOverlays(); }
   else if (x.act === 'help') { S.help = true; renderOverlays(); }
@@ -1233,8 +1324,10 @@ function bindReader() {
   const d = doc(); if (!d) return;
   if (S.view === 'sandbox') bindSandbox();
   const da = $('#dA'), db = $('#dB');
-  if (da) da.onchange = () => { S.compareA = da.value; S.diffResult = null; S.diffKey = null; S.diffError = null; render(); };
-  if (db) db.onchange = () => { S.compareB = db.value; S.diffResult = null; S.diffKey = null; S.diffError = null; render(); };
+  if (da) da.onchange = () => { S.compareA = da.value; S.diffResult = null; S.diffKey = null; S.diffError = null; loadDiff(S.compareA, S.compareB); };
+  if (db) db.onchange = () => { S.compareB = db.value; S.diffResult = null; S.diffKey = null; S.diffError = null; loadDiff(S.compareA, S.compareB); };
+  const dm = $('#diffMode');
+  if (dm) dm.onchange = () => { S.compareMode = dm.value; S.diffResult = null; S.diffKey = null; S.diffError = null; loadDiff(S.compareA, S.compareB); };
 }
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
@@ -1246,6 +1339,12 @@ document.addEventListener('click', async (e) => {
   else if (act === 'paste') { S.paste = true; S.menu = false; renderOverlays(); }
    else if (act === 'new-session') { S.menu = false; startConversation(); }
   else if (act === 'session-send') sendSession();
+  else if (act === 'workspace-save') { S.menu = false; saveWorkspace(); }
+  else if (act === 'workspace-open') { S.menu = false; openWorkspace(); }
+  else if (act === 'workspace-use') useWorkspace(el.dataset.id);
+  else if (act === 'workspace-del') deleteWorkspace(el.dataset.id);
+  else if (act === 'close-workspace') { S.workspace = null; renderOverlays(); }
+  else if (act === 'export') { S.menu = false; exportDoc(el.dataset.format); }
   else if (act === 'session-undo') undoSession();
   else if (act === 'session-view') { S.sessionViewTurn = +el.dataset.turn; S.menu = false; refresh(); }
   else if (act === 'session-current') { S.sessionViewTurn = null; refresh(); }
