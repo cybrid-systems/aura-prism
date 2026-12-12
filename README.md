@@ -50,6 +50,8 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 
 **长文逐段伴读**：打开长文或 PDF 后按段推进；每段只编译当前段并合并进会话，右侧只新增 1–3 个核心内容，附一行「本段一句话 + 与上文关系」。`j` / `↓` / `Space` 下一段，`k` / `↑` 上一段；已读段可点击回看当时的画布快照，`Esc` / 「回到当前进度」返回。当前段还没准备好时，左侧原文照常阅读，右侧显示骨架占位。
 
+**对话式分段输入**：从首屏「从一段对话开始」或命令面板新建对话。左侧像对话框一样一段段输入，右侧每轮只高亮新增、变更与冲突内容，并给出一句结构变化解释；已有节点 ID 不变，补充内容用 `supports`、反驳/修正用 `refutes`/`contrasts`。可点击任意一轮回看当时布局，或「撤回上一轮」恢复。
+
 内置 5 篇原创示例：分布式缓存一致性（技术）、深度阅读与碎片信息（随笔）、先做单体 vs 第一天就拆服务（对照 diff），以及一篇带模拟页码的中文技术论文（论文精读）。
 
 ## EDSL
@@ -97,6 +99,11 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 | POST | `/api/read/open` | `{text, pages?, title?, mode?}` → 会话 ID、段落、第 1 段解释 |
 | POST | `/api/read/step` | `{session, para, mode?}` → 当前段增量、解释、关系标签与累计画布快照 |
 | POST | `/api/read/snapshot` | `{session, para}` → 回看读到该段时的快照 |
+| POST | `/api/session` | `{title?, mode?}` → 新建对话会话 |
+| POST | `/api/session/get` | `{id}` → 当前累计原文、EDSL、布局与轮次摘要 |
+| POST | `/api/session/append` | `{id, text, mode?}` → 本轮增量 diff、解释、累计布局 |
+| POST | `/api/session/undo` | `{id}` → 撤回上一轮并恢复布局 |
+| POST | `/api/session/list` | `{}` → 内存会话列表 |
 | POST | `/api/propagate` | `{doc, disabled: [id...]}` → 受影响节点（collapsed / weakened） |
 | POST | `/api/diff` | `{a, b}` → 共同概念 / 一致 / 冲突 / 独有 |
 | POST | `/api/gate` | `{edsl, text}` → 门禁报告 |
@@ -117,6 +124,7 @@ prism/ingest.aura      HTML 剥离、PDF 分页文本、小节与页码元数据
 prism/chunk.aura       长文档分块编译、节点前缀与跨块概念合并
 prism/paper.aura       论文结构识别、角色归类、结果数字核对
 prism/read.aura        逐段伴读会话、增量编译、稳定 ID 与历史快照
+prism/session.aura     对话式分段输入：轮次状态、语义合并、撤回
 prism/compile.aura     双模式编译（DeepSeek / 离线）
 prism/library.aura     内置样例
 prism/server.aura      std/webhook 路由

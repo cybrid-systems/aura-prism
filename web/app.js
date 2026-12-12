@@ -10,10 +10,12 @@ const SCENES = {
   paper: { label: '论文精读', icon: 'paper' },
   guided: { label: '逐段伴读', icon: 'steps' },
   compare: { label: '双文对照', icon: 'compare' },
+  session: { label: '对话阅读', icon: 'chat' },
 };
 const VIEWS = {
   paper: { label: '论文精读', scene: 'paper' },
   guided: { label: '逐段伴读', scene: 'guided' },
+  conversation: { label: '对话布局' },
   arguments: { label: '论证图' },
   matrix: { label: '对照矩阵' },
   sandbox: { label: '机制沙盒' },
@@ -21,7 +23,7 @@ const VIEWS = {
   timeline: { label: '时间线' },
   tree: { label: '层级树' },
 };
-const SCENE_DEFAULT = { paper: 'paper', guided: 'guided', compare: 'compare', read: 'arguments' };
+const SCENE_DEFAULT = { paper: 'paper', guided: 'guided', compare: 'compare', read: 'arguments', session: 'conversation' };
 const COLORS = { thesis: 'var(--thesis)', assumption: 'var(--assumption)', conclusion: 'var(--conclusion)', evidence: 'var(--evidence)', concept: 'var(--concept)', model: 'var(--muted)', method: 'var(--concept)', result: 'var(--conclusion)', limitation: 'var(--warn)' };
 const KN = { thesis: '论点', assumption: '前提假设', conclusion: '结论', evidence: '证据', concept: '概念', model: '机制', method: '方法步骤', result: '实验结果', limitation: '局限' };
 const RN = { supports: '支撑', depends: '依赖', causes: '导致', contrasts: '对照', refutes: '反驳' };
@@ -38,6 +40,7 @@ const S = {
   compiling: null, compileTimer: null, toast: null, toastTimer: null,
   lastDebug: null, paper: null, readSession: null, session: null,
   readSteps: {}, readStep: null, readProgress: 1, readLoading: false, readError: null, readToken: 0, readPrefetch: {},
+  sessionTurns: [], sessionPending: false, sessionViewTurn: null, sessionBusy: false,
   states: {}, diffKey: null, diffError: null, openStep: null,
 };
 
@@ -97,6 +100,7 @@ const PATHS = {
   left: '<path d="M15 6l-6 6 6 6"/>',
   right: '<path d="M9 6l6 6-6 6"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 4v7h-7"/>',
+  chat: '<path d="M4 5h16v11H8l-4 4z"/><path d="M8 9h8M8 12h5"/>',
 };
 function icon(name, cls = 'ic') { return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${PATHS[name] || ''}</svg>`; }
 
@@ -189,6 +193,7 @@ async function openDoc(id, opts = {}) {
   S.paper = d.paper || null;
   S.readSession = null; S.readSteps = {}; S.readStep = null; S.readProgress = 1;
   S.readLoading = false; S.readError = null; S.readToken += 1; S.readPrefetch = {};
+  S.sessionTurns = (d.session && d.turns) ? d.turns : []; S.sessionPending = false; S.sessionViewTurn = null;
   refresh();
   if (S.scene === 'guided' || S.view === 'guided') startRead(d);
   requestAnimationFrame(() => scrollPara(S.para, 'auto'));
@@ -244,6 +249,7 @@ function viewHome() {
         </div>
       </section>
       <div class="cards">${cards}</div>
+      <div class="home-extra"><button class="btn ghost" data-act="new-session">${icon('chat')} 从一段对话开始阅读</button></div>
       ${recent.length ? `<section class="recent"><h2>本次打开</h2><div class="recent-list">${recent.map((d) => `<button class="recent-item" data-act="open" data-id="${esc(d.id)}">${icon('file')} <span class="grow">${esc(docTitle(d))}</span><span class="muted small">${sceneLabel(d.scene)}</span></button>`).join('')}</div></section>` : ''}
       <p class="home-foot">${S.ready ? '一条命令启动 · 前端修改刷新即生效 · 所有解释先核对原文' : '正在载入样例…'}</p>
     </main>
@@ -285,12 +291,13 @@ function viewReader() {
 
 function availableViews() {
   const base = ['paper', 'guided', 'arguments', 'matrix', 'sandbox', 'compare', 'timeline', 'tree'];
-  const preferred = { paper: ['paper', 'arguments', 'sandbox', 'timeline', 'tree'], guided: ['guided', 'arguments', 'timeline', 'tree'], compare: ['compare', 'matrix', 'arguments'], read: ['arguments', 'matrix', 'sandbox', 'timeline', 'tree', 'paper'] };
+  const preferred = { paper: ['paper', 'arguments', 'sandbox', 'timeline', 'tree'], guided: ['guided', 'arguments', 'timeline', 'tree'], compare: ['compare', 'matrix', 'arguments'], session: ['conversation', 'arguments', 'timeline', 'tree'], read: ['arguments', 'matrix', 'sandbox', 'timeline', 'tree', 'paper'] };
   const order = preferred[S.scene] || base;
   return order.concat(base.filter((v) => !order.includes(v)));
 }
 
 function viewSource(d) {
+  if (d.session) return viewChat(d);
   const ps = paras(d);
   const total = ps.length;
   const hlabel = S.scene === 'guided' ? `第 ${S.para} / ${total} 段 · ${pageLabel(ps[S.para - 1]?.id) || ''}` : `${total} 段`;
@@ -331,6 +338,7 @@ function viewCanvas(d) {
   switch (S.view) {
     case 'paper': return viewPaper(d);
     case 'guided': return viewGuided(d);
+    case 'conversation': return viewConversation(d);
     case 'compare': return viewCompare(d);
     case 'matrix': return viewMatrix(d);
     case 'sandbox': return viewSandbox(d);
@@ -594,6 +602,126 @@ function viewGuided(d) {
     <div class="card tight"><h3>已读到</h3><div class="chips">${counts.map(([k, v]) => `<span class="pill">${k} ${v}</span>`).join('')}</div><div class="small mut" style="margin-top:6px">右侧只保留到第 ${n} 段为止的结构。按 <kbd>j</kbd> / <kbd>Space</kbd> 继续。</div></div>`;
 }
 
+/* ── conversation view ───────────────────────────────────── */
+function chatCounts(diff) {
+  const ns = diff?.added_nodes || [];
+  const k = (kind) => ns.filter((n) => n.kind === kind).length;
+  return [['论点', k('thesis') + k('assumption') + k('conclusion')], ['证据', k('evidence')], ['概念', k('concept')], ['关系', (diff?.added_relations || []).length]];
+}
+function viewChat(d) {
+  const ps = paras(d);
+  const msgs = S.sessionTurns.map((m) => {
+    if (m.role === 'user') return `<div class="chat-msg user">${esc(m.text)}</div>`;
+    if (m.error) return `<div class="chat-msg system chat-error"><div class="small"><b>这一轮没有生效</b></div><div class="small mut">${esc(m.error)}</div></div>`;
+    const active = S.sessionViewTurn === m.turn;
+    return `<div class="chat-msg system ${active ? 'active' : ''}" data-act="session-view" data-turn="${m.turn}"><div class="chat-explain">${esc(m.explain || '')}</div><div class="chips">${chatCounts(m.diff).map(([k, v]) => `<span class="pill">${k} ${v}</span>`).join('')}<span class="pill">第 ${m.turn} 轮</span></div></div>`;
+  }).join('');
+  return `
+    <div class="chat-shell">
+      <div class="chat-head"><h2>对话阅读</h2><div class="src-meta">一段一段输入，右侧结构随对话生长</div></div>
+      <div class="chat-scroll" id="chatScroll">
+        ${S.sessionTurns.length ? msgs : '<div class="chat-empty"><b>从第一段开始。</b><div class="small mut" style="margin-top:6px">粘贴文章片段、笔记或会议纪要。每发送一次，右侧只增加这一轮带来的变化。</div></div>'}
+        ${S.sessionPending ? '<div class="chat-msg system pending"><span class="spin-mini"></span> 正在增量理解并合并…</div>' : ''}
+      </div>
+      <div class="chat-compose">
+        <textarea id="chatInput" rows="2" placeholder="输入或粘贴一段文字…（Enter 发送，Shift+Enter 换行）"></textarea>
+        <button class="btn primary" data-act="session-send" ${S.sessionPending ? 'disabled' : ''}>发送</button>
+      </div>
+      <details class="chat-source" ${S.highlight ? 'open' : ''}><summary>累计原文 · ${ps.length} 段</summary><div class="chat-source-body">${ps.map((p, i) => {
+        const active = S.highlight && S.highlight.para === p.id;
+        return `<div class="para ${p.heading ? 'h' : ''} ${active ? 'hl' : ''}" data-act="para" data-n="${i + 1}" data-para="${esc(p.id)}" data-para-n="${i + 1}">${p.page ? `<span class="pagebadge">p.${esc(p.page)}</span>` : ''}${paraHTML(p)}</div>`;
+      }).join('')}</div></details>
+    </div>`;
+}
+function scrollChatBottom() { const el = $('#chatScroll'); if (el) el.scrollTop = el.scrollHeight; }
+async function startConversation() {
+  if (S.sessionBusy) return;
+  S.sessionBusy = true;
+  try {
+    const r = await api('/api/session', { title: '未命名对话' });
+    const id = `session-${r.session}`;
+    const d = { id, title: r.title || '未命名对话', scene: 'session', sample: false, session: true, sid: r.session,
+      text: r.text || '', paragraphs: r.paragraphs || [], edsl: r.edsl || '', doc: r.doc || {}, gate: r.gate || { ok: true, stats: {} }, turns: [] };
+    S.docs.set(id, d);
+    await openDoc(id, { scene: 'session', view: 'conversation' });
+    requestAnimationFrame(() => { const i = $('#chatInput'); if (i) i.focus(); });
+  } catch (e) { setToast(e.message + (e.hint ? ' ' + e.hint : '')); }
+  finally { S.sessionBusy = false; }
+}
+async function sendSession() {
+  const d = doc(); const input = $('#chatInput');
+  if (!d || !d.session || !input || S.sessionPending) return;
+  const text = input.value.trim(); if (!text) return;
+  input.value = '';
+  S.sessionTurns.push({ role: 'user', text });
+  S.sessionPending = true; S.sessionViewTurn = null;
+  render(); scrollChatBottom();
+  try {
+    const r = await api('/api/session/append', { id: d.sid, text });
+    d.text = r.text; d.paragraphs = r.paragraphs; d.edsl = r.edsl; d.doc = r.doc; d.gate = r.gate;
+    if (r.title) d.title = r.title;
+    S.sessionTurns.push({ role: 'system', turn: r.turn, explain: r.explain, diff: r.diff,
+      snapshot: { turn: r.turn, explain: r.explain, diff: r.diff, doc: r.doc, edsl: r.edsl, gate: r.gate, text: r.text } });
+    S.sessionPending = false;
+    d.turns = S.sessionTurns;
+    S.lastDebug = { mode: r.mode || 'offline', elapsed: null, chars: d.text.length, attempts: 0, notes: r.notes || [] };
+    refresh(); scrollChatBottom();
+  } catch (e) {
+    S.sessionPending = false;
+    S.sessionTurns.push({ role: 'system', error: e.message + (e.hint ? ' ' + e.hint : '') });
+    refresh(); scrollChatBottom();
+    setToast(e.message + (e.hint ? ' ' + e.hint : ''));
+  }
+  requestAnimationFrame(() => { const i = $('#chatInput'); if (i) i.focus(); });
+}
+async function undoSession() {
+  const d = doc(); if (!d || !d.session || S.sessionPending) return;
+  const last = S.sessionTurns[S.sessionTurns.length - 1];
+  if (last && last.role === 'system' && last.error) {
+    S.sessionTurns.pop();
+    if (S.sessionTurns.length && S.sessionTurns[S.sessionTurns.length - 1].role === 'user') S.sessionTurns.pop();
+    S.sessionViewTurn = null; d.turns = S.sessionTurns; refresh(); scrollChatBottom(); return;
+  }
+  try {
+    const r = await api('/api/session/undo', { id: d.sid });
+    d.text = r.text; d.paragraphs = r.paragraphs; d.edsl = r.edsl; d.doc = r.doc; d.gate = r.gate;
+    while (S.sessionTurns.length && S.sessionTurns[S.sessionTurns.length - 1].role === 'system') S.sessionTurns.pop();
+    while (S.sessionTurns.length && S.sessionTurns[S.sessionTurns.length - 1].role === 'user') S.sessionTurns.pop();
+    S.sessionViewTurn = null;
+    d.turns = S.sessionTurns;
+    refresh(); scrollChatBottom();
+    setToast('已撤回上一轮。');
+  } catch (e) { setToast(e.message + (e.hint ? ' ' + e.hint : '')); }
+}
+function viewConversation(d) {
+  const sys = S.sessionTurns.filter((m) => m.role === 'system' && m.snapshot);
+  const viewed = S.sessionViewTurn != null ? sys.find((m) => m.turn === S.sessionViewTurn) : null;
+  const latest = sys[sys.length - 1];
+  const src = viewed ? viewed.snapshot : latest ? latest.snapshot : null;
+  if (!src) {
+    return `<div class="card"><h3>对话布局</h3><div class="big" style="font-size:15px;color:var(--muted)">在左侧输入第一段，右侧会随着每一轮增量生长。</div><div class="small mut" style="margin-top:8px">每一轮只增加本段带来的论点、证据与关系；旧内容保持稳定。</div></div>`;
+  }
+  const delta = src.diff || {};
+  const docData = src.doc || d.doc || {};
+  const added = delta.added_nodes || [];
+  const changed = delta.changed_nodes || [];
+  const conflicts = delta.conflicts || [];
+  const addedIds = new Set(added.map((x) => x.id));
+  const changedIds = new Set(changed.map((x) => x.id));
+  const conflictIds = new Set(conflicts.flatMap((r) => [r.from, r.to]));
+  const nodes = [...(docData.claims || []), ...(docData.evidence || []), ...(docData.concepts || []), ...(docData.methods || []), ...(docData.results || []), ...(docData.limitations || [])];
+  const tag = (x) => addedIds.has(x.id) ? 'delta-new' : changedIds.has(x.id) ? 'delta-changed' : conflictIds.has(x.id) ? 'delta-conflict' : '';
+  return `
+    ${viewed ? `<div class="card tight review-bar"><span>正在回看第 ${viewed.turn} 轮</span><button class="btn small" data-act="session-current">回到当前</button></div>` : ''}
+    <div class="card"><h3>${viewed ? '这一轮' : '最近一轮'}的结构变化</h3><div class="lead" style="font-size:15px">${esc(src.explain || '')}</div><div class="chips">${chatCounts(delta).map(([k, v]) => `<span class="pill">${k} ${v}</span>`).join('')}${conflicts.length ? '<span class="pill" style="color:var(--bad)">有冲突 / 反驳</span>' : ''}</div></div>
+    <div class="card"><h3>本轮新增与变更</h3>${added.length || changed.length || conflicts.length ? [
+      ...added.slice(0, 8).map((x) => `<div class="item ${tag(x)}" data-act="select-node" data-id="${esc(x.id)}"><span class="k" style="background:${COLORS[x.kind] || 'var(--muted)'}">${KN[x.kind] || x.kind || '内容'}</span>${esc(x.title)}</div>`),
+      ...changed.slice(0, 4).map((x) => `<div class="item delta-changed" data-act="select-node" data-id="${esc(x.id)}"><span class="k" style="background:var(--accent)">变更</span>${esc(x.new_title || x.id)}</div>`),
+      ...conflicts.map((r) => `<div class="item delta-conflict"><span class="k" style="background:var(--bad)">冲突</span>${esc(r.from)} ${r.type === 'refutes' ? '反驳' : '对照'} ${esc(r.to)}</div>`),
+    ].join('') : '<div class="empty">这一轮没有新增内容。</div>'}</div>
+    <div class="card"><h3>当前结构</h3>${nodes.length ? nodes.slice(0, 24).map((x) => `<div class="item ${tag(x)}" data-act="select-node" data-id="${esc(x.id)}"><span class="k" style="background:${COLORS[kindOf(x)] || 'var(--muted)'}">${KN[kindOf(x)] || kindOf(x)}</span>${esc(x.title)}</div>`).join('') : '<div class="empty">还没有内容。</div>'}<div class="row" style="margin-top:10px"><button class="btn small" data-act="set-view" data-view="arguments">查看论证图</button>${S.sessionTurns.length && !viewed ? '<button class="btn small ghost" data-act="session-undo">撤回上一轮</button>' : ''}</div></div>`;
+}
+
 /* ── compare view ────────────────────────────────────────── */
 function viewCompare(d) {
   const opts = (sel) => S.samples.map((s) => `<option value="${esc(s.id)}" ${s.id === sel ? 'selected' : ''}>${esc(s.title)}</option>`).join('');
@@ -737,6 +865,7 @@ function paletteItems() {
     out.push({ group: '场景', label: `切换为${v.label}`, icon: v.icon, act: 'set-scene', scene: k });
   }
   if (S.screen === 'read') for (const v of availableViews()) out.push({ group: '解释视图', label: VIEWS[v].label, act: 'set-view', view: v });
+  out.push({ group: '操作', label: '新建对话阅读', icon: 'chat', act: 'new-session' });
   out.push({ group: '操作', label: '上传文档', icon: 'upload', act: 'upload' });
   out.push({ group: '操作', label: '粘贴文字并解读', icon: 'paste', act: 'paste', kbd: 'P' });
   out.push({ group: '操作', label: S.drawer ? '关闭开发者抽屉' : '打开开发者抽屉', icon: 'code', act: 'drawer', kbd: '⌘I' });
@@ -762,6 +891,7 @@ function menuHTML() {
   return `<div class="scrim" style="background:transparent" data-act="close-menu"></div><div class="menu">
     <button class="menu-item" data-act="palette">${icon('spark')} 命令面板 <span class="grow"></span><kbd>⌘K</kbd></button>
     <button class="menu-item" data-act="upload">${icon('upload')} 上传文档</button>
+    <button class="menu-item" data-act="new-session">${icon('chat')} 新建对话阅读</button>
     <button class="menu-item" data-act="paste">${icon('paste')} 粘贴文字</button>
     <button class="menu-item" data-act="drawer">${icon('code')} 开发者抽屉 <span class="grow"></span><kbd>⌘I</kbd></button>
     <div class="menu-sep"></div>
@@ -977,6 +1107,7 @@ function runCommand(i) {
   if (x.act === 'open') openDoc(x.id);
   else if (x.act === 'set-scene') setScene(x.scene);
   else if (x.act === 'set-view') { S.view = x.view; refresh(); if (S.view === 'guided') startRead(doc()); }
+  else if (x.act === 'new-session') { startConversation(); }
   else if (x.act === 'upload') { pickFile(); }
   else if (x.act === 'paste') { S.paste = true; renderOverlays(); }
   else if (x.act === 'drawer') { S.drawer = !S.drawer; renderOverlays(); }
@@ -1019,7 +1150,12 @@ document.addEventListener('click', async (e) => {
   else if (act === 'scene-card') { await openDoc(el.dataset.id, { scene: el.dataset.scene }); }
   else if (act === 'open') { await openDoc(el.dataset.id); }
   else if (act === 'paste') { S.paste = true; S.menu = false; renderOverlays(); }
-   else if (act === 'pick' || act === 'upload') pickFile();
+   else if (act === 'new-session') { S.menu = false; startConversation(); }
+  else if (act === 'session-send') sendSession();
+  else if (act === 'session-undo') undoSession();
+  else if (act === 'session-view') { S.sessionViewTurn = +el.dataset.turn; S.menu = false; refresh(); }
+  else if (act === 'session-current') { S.sessionViewTurn = null; refresh(); }
+  else if (act === 'pick' || act === 'upload') pickFile();
   else if (act === 'palette') { S.palette = !S.palette; S.paletteQ = ''; S.paletteSel = 0; S.menu = false; renderOverlays(); }
   else if (act === 'help') { S.help = true; S.menu = false; renderOverlays(); }
   else if (act === 'theme') cycleTheme();
@@ -1080,6 +1216,10 @@ document.addEventListener('keydown', (e) => {
   }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); S.palette = !S.palette; S.paletteQ = ''; S.paletteSel = 0; renderOverlays(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') { e.preventDefault(); S.drawer = !S.drawer; renderOverlays(); return; }
+  if (e.target.id === 'chatInput') {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendSession(); }
+    return;
+  }
   if (typing) {
     if (S.palette && e.key === 'ArrowDown') { e.preventDefault(); S.paletteSel = Math.min(S.paletteSel + 1, paletteItems().length - 1); renderOverlays(); }
     if (S.palette && e.key === 'ArrowUp') { e.preventDefault(); S.paletteSel = Math.max(0, S.paletteSel - 1); renderOverlays(); }

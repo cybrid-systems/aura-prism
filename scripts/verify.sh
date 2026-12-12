@@ -112,6 +112,19 @@ if [ -n "$READ_SID" ]; then
 else
   bad '伴读会话 ID 缺失'
 fi
+expect_http '/api/session' POST '/api/session' 200 '"session"' '{"title":"验证对话"}'
+CHAT_SID="$(sed -n 's/.*"session":"\([^"]*\)".*/\1/p' "$TMP/body" | head -1)"
+if [ -n "$CHAT_SID" ]; then
+  expect_http '/api/session/append 1' POST '/api/session/append' 200 '"explain"' \
+    "{\"id\":\"$CHAT_SID\",\"text\":\"我认为应该先测量再优化，缓存也一样。\"}"
+  expect_http '/api/session/append 2' POST '/api/session/append' 200 '"added_nodes"' \
+    "{\"id\":\"$CHAT_SID\",\"text\":\"例如某团队发现 70% 的事故来自回归，因此测试很重要。\"}"
+  expect_http '/api/session/undo' POST '/api/session/undo' 200 '"turn"' "{\"id\":\"$CHAT_SID\"}"
+  expect_http '/api/session/get' POST '/api/session/get' 200 '"turns"' "{\"id\":\"$CHAT_SID\"}"
+  expect_http '/api/session/list' POST '/api/session/list' 200 '"sessions"' '{}'
+else
+  bad '对话会话 ID 缺失'
+fi
 expect_http 'PDF.js 静态资源' GET '/vendor/pdfjs/pdf.min.mjs' 200 'GlobalWorkerOptions'
 expect_http '/api/upload（md）' POST '/api/upload' 200 '"outline"' \
   '{"filename":"verify.md","format":"md","content":"# 验证\n\n我认为应该先测量。\n\n例如 70% 的事故来自回归。\n\n因此核心路径需要测试。"}'
@@ -140,6 +153,8 @@ expect_http 'PDF 无文字层 → 422' POST '/api/upload' 422 '"E_NO_TEXT_LAYER"
   '{"filename":"scan.pdf","format":"pdf-text","pages":[{"page":1,"text":""}]}'
 expect_http '伴读会话不存在 → 404' POST '/api/read/step' 404 '"E_NOT_FOUND"' \
   '{"session":"nope","para":1}'
+expect_http '对话会话不存在 → 404' POST '/api/session/append' 404 '"E_NOT_FOUND"' \
+  '{"id":"nope","text":"x"}'
 expect_http '短引文 → 200 + 核对失败' POST '/api/gate' 200 '"ok":false' \
   '{"edsl":"(doc t (claim k \"x\" thesis (src p1 \"缓存永不过期\")))","text":"缓存会过期。"}'
 
