@@ -64,7 +64,9 @@ const COLORS={thesis:'var(--thesis)',assumption:'var(--assumption)',conclusion:'
 const KN={thesis:'论点',assumption:'前提假设',conclusion:'结论',evidence:'证据',concept:'概念',model:'机制'};
 const RN={supports:'支撑',depends:'依赖',causes:'导致',contrasts:'对照',refutes:'反驳'};
 const S={docs:{},order:[],cur:null,view:'graph',zoom:1,disabled:new Set(),states:{},sel:null};
-async function api(p,body){const r=await fetch(p,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
+// aura 0.3.9 的 json-parse 在「转义引号 + 后续非 ASCII」组合下会截断字符串，这里把 \" 统一写成 \u0022（仍是合法 JSON）
+const safeJSON=o=>JSON.stringify(o).replace(/\\(.)/g,(m,c)=>c==='"'?'\\u0022':m);
+async function api(p,body){const r=await fetch(p,body?{method:'POST',headers:{'Content-Type':'application/json'},body:safeJSON(body)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
 const D=()=>S.docs[S.cur];
 const kindOf=n=>n.kind||n.type;
 function allNodes(d){return [...(d.doc.concepts||[]),...(d.doc.claims||[]),...(d.doc.evidence||[])]}
