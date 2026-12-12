@@ -11,7 +11,7 @@
 
 (define port (let ((n (string->number (env "PORT" "8787")))) (if (number? n) n 8787)))
 (define host (env "HOST" "127.0.0.1"))
-(define srv (server:start (hash "host" host "port" port "samples" "samples" "page" "web/index.html")))
+(define srv (server:start (hash "host" host "port" port "samples" "samples" "web" "web")))
 (display (string-append "aura-prism listening on http://" host ":" (number->string (webhook:port srv))
                         "  (编译模式: " (if (compile:llm-ready?) (string-append "live " (compile:model)) "offline") ")"))
 (newline)

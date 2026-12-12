@@ -18,3 +18,4 @@
 (sample deep-reading #t 1.0)
 (sample monolith-first #t 1.0)
 (sample services-first #t 1.0)
+(sample paper-attention #t 1.0)

@@ -8,20 +8,36 @@
 
 (define (L v) (if (vector? v) (vector->list v) v))
 
-; 返回条目列表：hash id title kind blurb text edsl paragraphs gate doc
+(define (read-pages dir id)
+  (let ((p (try (read-file (string-append dir "/" id ".pages")) (catch (e) ""))))
+    (if (not (string? p)) (list)
+        (filter number? (map (lambda (l) (string->number (string-trim l))) (string-split p "\n"))))))
+
+(define (public-paras paras pages)
+  (let loop ((ps paras) (pgs pages) (out (list)))
+    (if (null? ps) (reverse out)
+        (let ((p (car ps)))
+          (loop (cdr ps) (if (null? pgs) pgs (cdr pgs))
+                (cons (hash "id" (car p) "text" (cadr p) "heading" (caddr p)
+                            "section" (if (>= (length p) 4) (cadddr p) "")
+                            "page" (if (null? pgs) #f (car pgs)))
+                      out))))))
+
+; 返回条目列表：hash id title kind blurb scene text edsl paragraphs gate doc
 (define (library:load dir)
   (let ((m (sexp:parse (read-file (string-append dir "/manifest.aura")))))
     (if (eq? (car m) 'err) (error (string-append "manifest 解析失败: " (cadr m)))
         (map (lambda (s)
-               ; (sample id "标题" kind "简介")
+               ; (sample id "标题" kind "简介" scene?)
                (let* ((id (symbol->string (cadr s)))
                       (text (read-file (string-append dir "/" id ".md")))
                       (edsl (read-file (string-append dir "/" id ".aura")))
                       (paras (text:paragraphs text))
                       (r (gate:check-text edsl paras)))
                  (hash "id" id "title" (caddr s) "kind" (symbol->string (cadddr s)) "blurb" (list-ref s 4)
+                       "scene" (if (>= (length s) 6) (symbol->string (list-ref s 5)) "read")
                        "text" text "edsl" edsl
-                       "paragraphs" (gate:arr (map (lambda (p) (hash "id" (car p) "text" (cadr p) "heading" (caddr p))) paras))
+                       "paragraphs" (gate:arr (public-paras paras (read-pages dir id)))
                        "gate" (car r) "doc" (if (cadr r) (cadr r) (hash)))))
              (cdr (cadr m))))))
 
@@ -31,5 +47,5 @@
 (define (library:summary e)
   (let ((d (hash-ref e "doc")) (st (hash-ref (hash-ref e "gate") "stats")))
     (hash "id" (hash-ref e "id") "title" (hash-ref e "title") "kind" (hash-ref e "kind") "blurb" (hash-ref e "blurb")
-          "gate_ok" (hash-ref (hash-ref e "gate") "ok") "anchor_rate" (hash-ref st "anchor_rate") "nodes" (hash-ref st "nodes")
+          "scene" (hash-ref e "scene") "gate_ok" (hash-ref (hash-ref e "gate") "ok") "anchor_rate" (hash-ref st "anchor_rate") "nodes" (hash-ref st "nodes")
           "relations" (hash-ref st "relations") "models" (length (L (hash-ref d "models" (list)))))))
