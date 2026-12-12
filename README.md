@@ -12,6 +12,8 @@
 - **超长 PDF 直接拖进来**：浏览器端用 PDF.js 惰性读前 2–3 页，段落带 `p.N` 页码；读到接近末尾才预取后续页。有目录时左栏顶部出现一行很淡的章节行，可跳转；没有目录不显示。
 - **键盘一直读**：`↓` / `Space` 读下一段，`↑` 回看上一段；输入框有文字时仍按正常输入处理。
 - **按需阅读辅助**：读过 3 章后可点「折叠早期章」把旧章节压成母节点，点母节点无损展开；节点多时出现「只看主干」；前提节点可点「若此前提不成立」，本地确定性高亮受动摇的后续推论（不调用 LLM）。
+- **小白解析**：左栏划词浮出「说人话」、悬停段落出现「解析这段」、点右图节点出现「小白解析」。浮层依次给你一句话大白话、明确标注的「通俗类比」、它在本文里的作用、可点击回跳的原文依据；最多再浅两层。解析过的段落有极小圆点，再次打开直接读本地缓存。
+- **Reader Lens**：你对「换个例子 / 我已懂了」的反馈会沉淀成一份本地纯数据 S-expr（类比领域权重、已懂术语、偏好深度），后续解释自动贴合；只在 `⌘I` 里可查看、编辑、重置。
 - **点图看原文**：点节点，左侧滚动并高亮对应段落，节点旁浮出完整原文依据。
 - **点段看演化**：点左侧任意 `#k`，右侧切回读到第 `k` 段时的图与核心主旨；`↑/↓` 也能前后回放。
 - **最小操作**：撤回上一段、清空重开、一键试用 8 段原创长随笔。
@@ -45,6 +47,8 @@ scripts/verify.sh                   # 单元测试 + 启动 + 接口 + 真实 Ch
 8. **预取只领先一段**：每读一段，前端把下一段的增量构图请求提前发出；服务端以「会话 + 窗口版本 + 段号 + 上一段主结论 + 原文」为键缓存不可变结果。翻段时直接合并缓存；跳章/跳页把窗口版本 +1，旧窗口结果被丢弃。预取缓存最多 48 条，`PRISM_PREFETCH_FIBERS` 控制预取窗口上限。当前 nightly 的空闲 fiber/channel 池会空转，因此预取走 Aura webhook 请求级并发，不额外常驻 worker。
 9. **阅读辅助是纯数据变换**：「只看主干」只筛 `primary` 节点；章节折叠只改显示层，展开后节点/关系/锚点与折叠前一致；「若此前提不成立」复用 `reason:propagate`，输出受影响的 `collapsed` / `weakened` 节点与因为链路。
 10. 请求体始终远小于 1 MiB：每次只发送当前段、页码/章节、上一段主结论与压缩摘要；PDF 文件不进入请求体。
+11. **小白解析（`prism/eli5.aura`）**：`/api/eli5` 接收术语/段落、原文、已读图谱摘要、depth、variant 与 Reader Lens。在线走 DeepSeek 专用 Prompt；离线只抽取原文释义，找不定义就诚实说「原文没有直接解释」，类比留空。所有原文依据必须逐字命中段落，命中不到就隐藏依据并提示。
+12. **预热与透镜**：构图完成后最多预热 1–2 个高价值术语的 depth=1 解析（离线模式直接跳过）；结果进服务端有界缓存，点开零等待。Reader Lens 是本地 S-expr，反馈按固定规则更新类比领域权重/known-terms/深度，随 `/api/eli5` 与逐段构图请求带上，只影响解释方式，不改变原文依据。
 
 > 旧版论文精读、双文对照、工作区、导出、图上追问等模块仍保留在后端兼容路由中，但已不在主界面暴露。
 
@@ -57,6 +61,8 @@ scripts/verify.sh                   # 单元测试 + 启动 + 接口 + 真实 Ch
 | POST | `/api/focus/step` | `{text, n, session?, window?, page?, chapter?, mode?, prev_main_id?, prev_main_title?, clusters?, summary?}` → 本段新增节点/关系、`core_title` / `core_question`、`primary` 标记与「本段推进」 |
 | POST | `/api/focus/prefetch` | `{session, window, mode?, items:[{text,n,prev_main_id?,prev_main_title?,summary?}]}` → 提前计算下一段增量并写入有界缓存 |
 | POST | `/api/focus/propagate` | `{nodes, relations, disabled:[id]}` → 确定性反事实传播（不调用 LLM） |
+| POST | `/api/eli5` | `{session, kind, text, paragraph_id, paragraph, context, depth, variant, lens}` → 大白话/类比/本文作用/原文依据 |
+| POST | `/api/eli5/preheat` | `{session, paragraph_id, paragraph, context, lens, mode}` → 预热 1–2 个高价值概念；离线直接跳过 |
 | GET | `/api/health` | 服务状态与当前 LLM 模型 |
 
 错误统一为：
@@ -76,6 +82,7 @@ scripts/verify.sh     # 全链路；有 Playwright 时跑真实浏览器并落�
 
 - 8 段手贴：首屏两栏、每段 1–2 个节点、完整句、主链自上而下、连线数 = 节点数 − 1、核心主旨演进、历史回放、点图回原文、撤回/清空、窄屏无溢出。
 - 30 页合成中文 PDF：首屏 < 2 秒、`p.N` 页码、章节行、Space 推进 15 段、早期章节折叠、母节点展开/重折、章节跳页丢旧预取、扫描件提示、节点零重叠、请求体 < 1 MiB、只看主干不触发 LLM、前提反事实高亮。
+- 小白解析：悬停/划词/点节点三种触发、四层卡片、depth 1–3、原文依据逐字命中与回跳高亮、缓存不重复请求、已懂标记、Reader Lens 演进/编辑/重置、离线不请求预热。
 
 ## 视觉自检
 
@@ -101,6 +108,16 @@ scripts/verify.sh     # 全链路；有 Playwright 时跑真实浏览器并落�
 <tr><td>拖入后约 0.5 秒读到第 1 段</td><td>15 段 / 3 章，早期两章折叠</td><td>确定性反事实高亮，无 LLM</td></tr>
 </table>
 
+小白解析（悬停段落 / 划词 / 点节点）：
+
+<table>
+<tr>
+<td><img src="docs/screenshots/issue24-card.png" width="420" alt="小白解析卡片"></td>
+<td><img src="docs/screenshots/issue24-lens.png" width="420" alt="Reader Lens"></td>
+</tr>
+<tr><td>四层卡片：大白话 / 通俗类比 / 本文作用 / 可回跳依据</td><td>⌘I 中可查看、编辑、重置的本地 S-expr 透镜</td></tr>
+</table>
+
 修复前（#22）同一份 8 段随笔：节点被硬截成半截词组、按主题簇散开、跨簇连线交叉，读者看不出从哪里开始。
 
 <table>
@@ -123,6 +140,8 @@ web/app.js             文章流、阅读主线布局/缩放/高亮、历史回�
 tests/focus_test.aura  核心场景回归
 e2e/smoke.mjs          真实 Chromium 8 段手贴回归
 e2e/pdf.mjs            30 页 PDF 流式/预取/折叠/反事实验收
+e2e/eli5.mjs           小白解析三种触发/缓存/透镜验收
+prism/eli5.aura        小白解析、离线回退、预热与有界缓存
 e2e/make-pdf.mjs       生成 30 页合成中文技术 PDF
 e2e/fixtures/          合成 long-tech.pdf 与 blank.pdf
 ```

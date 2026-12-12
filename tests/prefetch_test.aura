@@ -12,9 +12,9 @@
 (display (list "prefetch" (hash-ref pr "accepted") (stat "pending"))) (newline)
 (fiber:sleep 50)
 (display (list "ready" (stat "ready"))) (newline)
-(define q1 (focus:step-meta (list-ref ps 0) 1 (list) "" "" (list) "" "offline" "pf-s1" 1 3 "第一章"))
+(define q1 (focus:step-meta (list-ref ps 0) 1 (list) "" "" (list) "" "offline" "pf-s1" 1 3 "第一章" ""))
 (define q2 (focus:step-meta (list-ref ps 1) 2 (list) (hash-ref q1 "main_id") (hash-ref q1 "main_title")
-                            (hash-ref q1 "clusters") (hash-ref q1 "summary") "offline" "pf-s1" 1 4 "第一章"))
+                            (hash-ref q1 "clusters") (hash-ref q1 "summary") "offline" "pf-s1" 1 4 "第一章" ""))
 (display (list "hits" (hash-ref q1 "prefetch_hit") (hash-ref q2 "prefetch_hit") (stat "hits"))) (newline)
 (display (list "meta" (hash-ref (hash-ref q1 "paragraph") "page") (hash-ref (hash-ref q1 "paragraph") "chapter")
                (hash-ref (hash-ref (L (hash-ref q1 "added_nodes")) 0) "src" (hash "page" 0 "chapter" "")))) (newline)
@@ -25,5 +25,5 @@
 (define jump (focus:prefetch "pf-s1" 2 "offline" (list (hash "text" (list-ref ps 2) "n" 3
                                                              "prev_main_id" "" "prev_main_title" "" "summary" ""))))
 (display (list "jump" (hash-ref jump "accepted") (stat "dropped"))) (newline)
-(define q3 (focus:step-meta (list-ref ps 2) 3 (list) "px" "旧窗口" (list) "" "offline" "pf-s1" 3 9 "第二章"))
+(define q3 (focus:step-meta (list-ref ps 2) 3 (list) "px" "旧窗口" (list) "" "offline" "pf-s1" 3 9 "第二章" ""))
 (display (list "old-window-miss" (hash-ref q3 "prefetch_hit"))) (newline)

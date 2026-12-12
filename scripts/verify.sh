@@ -109,6 +109,8 @@ grep -q '"main_title"' "$TMP/body" && ok '返回上一段主线信息' || bad '�
 grep -q '"core_title"' "$TMP/body" && ok '返回演进中的核心主旨' || bad '响应缺少 core_title'
 grep -q '"primary":true' "$TMP/body" && ok '标出主结论节点' || bad '响应缺少 primary 标记'
 expect_http '空参数新建' POST '/api/focus/new' 200 '"round":0' '{}'
+expect_http '/api/eli5 离线释义' POST '/api/eli5' 200 '"source":"offline"' '{"kind":"term","text":"缓存一致性","paragraph_id":"p1","paragraph":"缓存一致性是指多个副本在读写之后仍然收敛到同一份视图。","depth":1,"mode":"offline"}'
+expect_http '/api/eli5 离线预热跳过' POST '/api/eli5/preheat' 200 '"skipped":"offline"' '{"paragraph_id":"p1","paragraph":"缓存一致性是指多个副本在读写之后仍然收敛到同一份视图。","mode":"offline"}'
 
 section '4/4 错误契约'
 expect_http '非法 JSON → 400' POST '/api/focus/step' 400 '"E_BAD_JSON"' '{bad json'
@@ -132,6 +134,13 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/e2e/smoke.mjs" ]; then
     else
       bad 'PDF 浏览器验收'
       tail -50 "$TMP/pdf.log"
+    fi
+    if (cd "$ROOT" && BASE_URL="$BASE" E2E_SHOTS="$ROOT/e2e/screenshots" node e2e/eli5.mjs >"$TMP/eli5.log" 2>&1); then
+      ok '小白解析浏览器验收'
+      grep '^ELI5 E2E:' "$TMP/eli5.log" || true
+    else
+      bad '小白解析浏览器验收'
+      tail -50 "$TMP/eli5.log"
     fi
   else
     skip '浏览器冒烟（e2e 依赖未安装：cd e2e && npm install）'

@@ -13,6 +13,43 @@ const EMPTY_STATE = () => ({
   core_title: '', core_question: '', note: '', main_id: '', main_title: '', summary: '',
 });
 
+const DEFAULT_LENS = { domains: { engineering: 1, life: 1, finance: 1 }, known: [], depth: 1, feedback: 0 };
+function lensText(l) {
+  const ds = Object.entries(l.domains).map(([k, v]) => `(${k} ${v})`).join(' ');
+  const ks = l.known.map((k) => `"${String(k).replace(/"/g, '')}"`).join(' ');
+  return `(reader-lens (analogy-domains ${ds}) (known-terms ${ks}) (depth-preference ${l.depth}) (feedback-count ${l.feedback}))`;
+}
+function parseLens(t) {
+  const d = { engineering: 1, life: 1, finance: 1 };
+  for (const m of String(t).matchAll(/\((engineering|life|finance)\s+(\d+)\)/g)) d[m[1]] = Number(m[2]);
+  const known = [...String(t).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const dp = /\(depth-preference\s+(\d+)\)/.exec(String(t));
+  const fc = /\(feedback-count\s+(\d+)\)/.exec(String(t));
+  return { domains: d, known, depth: dp ? Math.max(1, Math.min(3, Number(dp[1]))) : 1, feedback: fc ? Number(fc[1]) : 0 };
+}
+function loadLens() {
+  try { const raw = localStorage.getItem('prism-lens'); return raw ? parseLens(raw) : { ...DEFAULT_LENS, domains: { ...DEFAULT_LENS.domains }, known: [] }; }
+  catch { return { ...DEFAULT_LENS, domains: { ...DEFAULT_LENS.domains }, known: [] }; }
+}
+function saveLens() {
+  try { localStorage.setItem('prism-lens', lensText(S.lens)); } catch {}
+}
+function loadEli5Cache() {
+  try { return new Map(Object.entries(JSON.parse(localStorage.getItem('prism-eli5') || '{}'))); } catch { return new Map(); }
+}
+function saveEli5Cache() {
+  try {
+    const obj = {};
+    [...S.eli5Cache.entries()].slice(-100).forEach(([k, v]) => { obj[k] = v; });
+    localStorage.setItem('prism-eli5', JSON.stringify(obj));
+  } catch {}
+}
+function eli5DocKey() { return (S.title || 'doc').slice(0, 40); }
+function eli5Key(pid, kind, text, depth, variant) { return `${eli5DocKey()}|${pid}|${kind}|${text}|${depth}|${variant}`; }
+function refreshEli5Marks() {
+  const pre = eli5DocKey() + '|';
+  S.eli5Marks = new Set([...S.eli5Cache.keys()].filter((k) => k.startsWith(pre)).map((k) => k.split('|')[1]));
+}
 const S = {
   paragraphs: [], round: 0, title: '逐段理解', states: new Map(), viewing: null,
   focusPara: 0, selected: null, scrollPara: false, fitPending: false,
@@ -24,6 +61,8 @@ const S = {
   pdfOutline: [], pdfHeadings: new Map(), pdfOutlineDerived: false, pdfChapter: '', pdfTitle: '', pdfBusy: false, pdfError: '', chaptersOpen: false,
   prefetchStats: null, lastStepMs: 0, mainOnly: false, propagate: null, prefetchOff: false,
   collapseChapters: true, expandedChapters: new Set(),
+  lens: null, eli5: null, eli5Cache: new Map(), eli5Marks: new Set(), highlight: null,
+  eli5Preheat: null, lensEditing: false,
 };
 window.__prism = { S, pdfjsLib };
 
@@ -128,6 +167,8 @@ function shell() {
         <div class="advance-bar" id="advanceBar"><span class="txt">贴入第一段，理解图会从这里开始生长。</span></div>
       </section>
     </main>
+    <div class="eli5-bubble" id="eli5Bubble" hidden><button data-act="eli5-bubble">说人话</button></div>
+    <div class="eli5-card" id="eli5Card" hidden></div>
     <aside class="debug-drawer" id="debugDrawer" aria-label="调试信息">
       <div class="debug-head"><h2>调试 · ⌘I</h2><span class="grow"></span><button class="icon-btn" data-act="debug">×</button></div>
       <div class="debug-body" id="debugBody"></div>
@@ -182,12 +223,15 @@ function renderFlow() {
       if (S.focusPara === n) cls.push('focus');
       if (S.viewing != null && n > S.viewing) cls.push('future');
       if (S.viewing == null && n === S.round) cls.push('live');
-      const isQuote = qPara === p.id;
+      const hl = S.highlight && S.highlight.para === p.id ? S.highlight.quote : null;
+      const useQuote = hl || (qPara === p.id ? quote : '');
       const page = p.page ? `<em>p.${p.page}</em>` : '';
-      return `<button class="${cls.join(' ')}" data-act="para" data-round="${n}">
-        <span class="num">#${n}${page}</span>
-        <span class="body">${isQuote ? paraHTML(p.text || '', quote) : esc(p.text || '')}</span>
-      </button>`;
+      const mark = S.eli5Marks && S.eli5Marks.has(p.id) ? '<span class="eli5-mark" title="已解析过">·</span>' : '';
+      return `<div class="${cls.join(' ')}" data-act="para" data-round="${n}" role="button" tabindex="0">
+        <span class="num">#${n}${page}${mark}</span>
+        <span class="body">${useQuote ? paraHTML(p.text || '', useQuote) : esc(p.text || '')}</span>
+        <button class="para-act" data-act="eli5-passage" data-round="${n}" title="用小白话解析这一段">解析这段</button>
+      </div>`;
     }).join('');
     const pending = queue.map((q, i) => {
       const n = ps.length + i + 1;
@@ -425,7 +469,7 @@ function schedulePrefetch() {
     text: q.text, n: S.round + 1 + i,
     prev_main_id: i === 0 ? (cur.main_id || '') : '',
     prev_main_title: i === 0 ? (cur.main_title || '') : '',
-    summary: cur.summary || '',
+    summary: cur.summary || '', lens: lensText(S.lens),
   }));
   if (!items.length) return;
   api('/api/focus/prefetch', { session: S.sessionId, window: S.window, mode: 'auto', items })
@@ -706,7 +750,9 @@ function positionQuote() {
   const chain = aff && aff.because && aff.because.length
     ? `<div class="qwhy">因为：${aff.because.map((id) => esc((nodeById(id) || {}).title || id)).join('、')}</div>` : '';
   const canProp = node.kind === 'assumption' || /premise|assumption/.test(node.role || '');
-  tip.innerHTML = `<div class="qmeta">${pg}原文 · 第 ${n} 段${ch}</div>${esc(node.src.quote || '')}${chain}${canProp ? `<button class="quote-act" data-act="propagate" data-node="${esc(node.id)}">若此前提不成立</button>` : ''}`;
+  tip.innerHTML = `<div class="qmeta">${pg}原文 · 第 ${n} 段${ch}</div>${esc(node.src.quote || '')}${chain}
+    <button class="quote-act" data-act="eli5-node" data-node="${esc(node.id)}">小白解析</button>
+    ${canProp ? `<button class="quote-act" data-act="propagate" data-node="${esc(node.id)}">若此前提不成立</button>` : ''}`;
   tip.classList.add('on');
   const x = S.pos.x + (p.x + p.w) * S.pos.scale + 10;
   const y = S.pos.y + (p.y + p.h / 2) * S.pos.scale;
@@ -778,6 +824,12 @@ function renderDebug() {
     <div>stateless step · paragraphs: ${S.paragraphs.length}<br>round: ${S.round} · viewing: ${S.viewing == null ? 'live' : S.viewing}<br>nodes: ${(st.nodes || []).length} · relations: ${(st.relations || []).length} · mode: ${esc(st.mode || '—')}<br>core: ${esc(st.core_title || '—')}<br>question: ${esc(st.core_question || '—')}${st.note ? '<br>note: ' + esc(st.note) : ''}</div>
     <h3>PDF / 预取</h3>
     <div>pdf: ${S.pdfDoc ? `${S.pdfLoaded}/${S.pdfTotal} 页 · 队列 ${S.pdfQueue.length}` : '无'}<br>prefetch: ${S.prefetchStats ? `hit ${S.prefetchStats.hits || 0} · miss ${S.prefetchStats.misses || 0} · drop ${S.prefetchStats.dropped || 0} · pending ${S.prefetchStats.pending || 0} · limit ${S.prefetchStats.limit ?? '—'}` : '—'}<br>last step: ${S.lastStepMs}ms${S.prefetchStats ? ' · 本段命中 ' + (st.prefetch_hit ? '是' : '否') : ''}</div>
+    <h3>Reader Lens</h3>
+    <pre>${esc(lensText(S.lens || DEFAULT_LENS))}</pre>
+    <div class="lens-actions"><button class="btn tiny" data-act="lens-edit">${S.lensEditing ? '收起编辑' : '编辑 S-expr'}</button><button class="btn tiny" data-act="lens-reset">重置透镜</button></div>
+    ${S.lensEditing ? `<textarea id="lensTextArea" spellcheck="false">${esc(lensText(S.lens || DEFAULT_LENS))}</textarea><button class="btn tiny" data-act="lens-save">保存透镜</button>` : ''}
+    <h3>小白解析</h3>
+    <div>cache: ${S.eli5Cache.size} 条 · preheat: ${S.eli5Preheat ? `${S.eli5Preheat.warmed || 0} 个 / ${S.eli5Preheat.skipped || 'on'}` : '—'}</div>
     <h3>最近请求</h3><div>${logs}</div>
     <h3>本段 EDSL</h3><pre>${esc(st.edsl || '（尚无）')}</pre>`;
 }
@@ -807,6 +859,7 @@ async function appendText(text, opts = {}) {
       text: value, n, prev_main_id: prev.main_id || '', prev_main_title: prev.main_title || '',
       clusters: prev.clusters || [], summary: prev.summary || '', mode: 'auto',
       session: S.sessionId, window: S.window, page: opts.page || 0, chapter: opts.chapter || '',
+      lens: lensText(S.lens),
     });
     S.lastStepMs = Math.round(performance.now() - t0);
     S.prefetchStats = r.prefetch || S.prefetchStats;
@@ -838,6 +891,7 @@ async function appendText(text, opts = {}) {
     S.fitPending = S.autoFit;
     render();
     schedulePrefetch();
+    preheatEli5();
     return true;
   } catch (e) {
     S.lastError = e;
@@ -928,6 +982,7 @@ function viewRound(k) {
   k = clamp(Number(k) || 0, 0, S.round);
   S.viewing = k >= S.round ? null : k;
   S.propagate = null;
+  S.highlight = null;
   S.focusPara = k;
   S.selected = null;
   S.scrollPara = false;
@@ -970,6 +1025,156 @@ async function propagateNode(id) {
     render();
     setToast(`若「${n.title}」不成立：${r.collapsed || 0} 个推论崩塌，${r.weakened || 0} 个被削弱。Esc 退出。`);
   } catch (e) { setToast(e.message); }
+}
+
+/* ── 小白解析：三种触发 + 浮层 + 本地缓存 + Reader Lens ─── */
+function paraByRound(round) { return (currentState().paragraphs || [])[Number(round) - 1] || null; }
+function paraByPid(pid) {
+  const m = /^p(\d+)$/.exec(String(pid || ''));
+  return m ? paraByRound(Number(m[1])) : null;
+}
+function eli5Context() {
+  const st = currentState();
+  const s = [st.core_title || '', st.summary || ''].filter(Boolean).join('；');
+  return s.slice(0, 600);
+}
+function positionEli5(anchor) {
+  const card = $('#eli5Card');
+  if (!card) return;
+  const r = anchor || { left: innerWidth / 2, bottom: innerHeight / 2 };
+  const w = Math.min(380, innerWidth - 24);
+  let left = clamp(r.left, 12, Math.max(12, innerWidth - w - 12));
+  let top = (r.bottom || 0) + 10;
+  if (top > innerHeight - 280) top = Math.max(12, (r.top || 0) - 300);
+  card.style.left = `${left}px`;
+  card.style.top = `${clamp(top, 12, innerHeight - 120)}px`;
+  card.style.width = `${w}px`;
+}
+function closeEli5() {
+  S.eli5 = null;
+  S.highlight = null;
+  const card = $('#eli5Card');
+  if (card) { card.hidden = true; card.innerHTML = ''; }
+  const b = $('#eli5Bubble');
+  if (b) b.hidden = true;
+}
+function renderEli5() {
+  const card = $('#eli5Card');
+  if (!card) return;
+  const e = S.eli5;
+  if (!e) { card.hidden = true; card.innerHTML = ''; return; }
+  card.hidden = false;
+  const a = e.answer;
+  const title = String(e.text || '').slice(0, 28);
+  const deeper = e.depth >= 3;
+  let body = '';
+  if (e.loading) {
+    body = `<div class="eli5-loading">正在用大白话解释…</div>`;
+  } else if (e.error) {
+    body = `<div class="eli5-note bad">${esc(e.error)}</div>`;
+  } else if (a) {
+    const ev = a.evidence && a.evidence.quote;
+    body = `
+      <div class="eli5-section"><div class="eli5-label">一句话大白话</div><div class="eli5-plain">${esc(a.plain || '')}</div></div>
+      ${a.analogy ? `<div class="eli5-section"><div class="eli5-label">通俗类比</div><div class="eli5-analogy">${esc(a.analogy)}</div></div>` : (a.source === 'offline' ? `<div class="eli5-note">离线基础模式暂不生成生活类比。</div>` : '')}
+      <div class="eli5-section"><div class="eli5-label">它在本文里起什么作用</div><div class="eli5-role">${esc(a.role_in_article || '')}</div></div>
+      ${ev ? `<button class="eli5-ev" data-act="eli5-evidence" data-para="${esc(a.evidence.paragraph_id || e.pid)}" data-quote="${esc(ev)}">原文依据：<mark>${esc(ev)}</mark></button>` : `<div class="eli5-note">未能在原文中定位到直接依据。</div>`}
+      ${a.note ? `<div class="eli5-note">${esc(a.note)}</div>` : ''}`;
+  }
+  card.innerHTML = `<div class="eli5-head"><span>小白解析 · ${esc(title)}</span><button class="icon-btn" data-act="eli5-close" aria-label="关闭">×</button></div>
+    <div class="eli5-body">${body}</div>
+    ${a && !e.loading && !e.error ? `<div class="eli5-actions">
+      <button class="btn primary" data-act="eli5-deeper" ${deeper ? 'disabled' : ''}>${deeper ? '已经是最浅的解释了' : '还是没懂，再浅一层'}</button>
+      <button class="eli5-link" data-act="eli5-variant">换个例子</button>
+      ${e.kind === 'term' ? '<button class="eli5-link" data-act="eli5-known">这个概念我已经懂了</button>' : ''}
+    </div>` : ''}`;
+}
+async function fetchEli5() {
+  const e = S.eli5;
+  if (!e) return;
+  const key = eli5Key(e.pid, e.kind, e.text, e.depth, e.variant);
+  const cached = S.eli5Cache.get(key);
+  if (cached) {
+    e.answer = { ...cached, cached: true };
+    e.loading = false;
+    renderEli5();
+    return;
+  }
+  e.loading = true;
+  e.error = '';
+  renderEli5();
+  try {
+    const r = await api('/api/eli5', {
+      session: S.sessionId, kind: e.kind, text: e.text, paragraph_id: e.pid,
+      paragraph: e.paragraph, context: eli5Context(), depth: e.depth, variant: e.variant,
+      lens: lensText(S.lens), mode: 'auto',
+    });
+    S.eli5Cache.set(key, r);
+    saveEli5Cache();
+    refreshEli5Marks();
+    e.answer = r;
+    e.loading = false;
+    renderEli5();
+    renderFlow();
+  } catch (err) {
+    e.loading = false;
+    e.error = err.message + (err.hint ? ' ' + err.hint : '');
+    renderEli5();
+  }
+}
+function openEli5({ kind, text, pid, paragraph, anchor }) {
+  if (!text || !paragraph) return;
+  S.highlight = null;
+  const bubble = $('#eli5Bubble'); if (bubble) bubble.hidden = true;
+  S.eli5 = { kind, text, pid, paragraph, depth: 1, variant: 0, answer: null, loading: true, error: '' };
+  positionEli5(anchor);
+  fetchEli5();
+}
+function eli5Deeper() {
+  const e = S.eli5;
+  if (!e || e.depth >= 3) return;
+  e.depth += 1;
+  e.answer = null;
+  S.lens.depth = e.depth;
+  saveLens();
+  fetchEli5();
+}
+function eli5Variant() {
+  const e = S.eli5;
+  if (!e) return;
+  const domain = (e.answer && e.answer.analogy_domain) || 'life';
+  S.lens.domains[domain] = (S.lens.domains[domain] || 0) + 1;
+  S.lens.feedback += 1;
+  saveLens();
+  e.variant += 1;
+  e.answer = null;
+  fetchEli5();
+  if (S.debug) renderDebug();
+}
+function eli5Known() {
+  const e = S.eli5;
+  if (!e) return;
+  if (!S.lens.known.includes(e.text)) S.lens.known.push(e.text);
+  S.lens.feedback += 1;
+  saveLens();
+  setToast(`已记住：「${e.text}」后续不再主动解释。`);
+  closeEli5();
+  if (S.debug) renderDebug();
+}
+function eli5Evidence(para, quote) {
+  S.highlight = { para, quote };
+  const n = paraRound(para);
+  if (n > 0) { S.focusPara = n; S.scrollPara = true; }
+  renderFlow();
+}
+function preheatEli5() {
+  const st = currentState();
+  const p = (st.paragraphs || [])[st.round - 1];
+  if (!p || st.mode !== 'llm') return;
+  api('/api/eli5/preheat', {
+    session: S.sessionId, paragraph_id: p.id, paragraph: p.text, context: eli5Context(),
+    lens: lensText(S.lens), mode: 'auto',
+  }).then((r) => { S.eli5Preheat = r; if (S.debug) renderDebug(); }).catch(() => {});
 }
 
 /* ── 事件 ───────────────────────────────────────────────── */
@@ -1022,12 +1227,54 @@ function bindStatic() {
       else { S.selected = null; hideQuote(); render(); }
     });
   }
+  const flow = $('#flowScroll');
+  let eli5Press = null;
+  if (flow) flow.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch') return;
+    const item = e.target.closest && e.target.closest('.para-item');
+    if (!item) return;
+    const round = Number(item.dataset.round);
+    eli5Press = setTimeout(() => {
+      const p = paraByRound(round);
+      if (p) openEli5({ kind: 'passage', text: p.text.slice(0, 24), pid: p.id, paragraph: p.text, anchor: item.getBoundingClientRect() });
+    }, 550);
+  });
+  if (flow) flow.addEventListener('pointerup', () => { if (eli5Press) clearTimeout(eli5Press); });
+  if (flow) flow.addEventListener('pointermove', () => { if (eli5Press) clearTimeout(eli5Press); });
+  if (flow) flow.addEventListener('mouseup', () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) { const b = $('#eli5Bubble'); if (b) b.hidden = true; return; }
+    const text = String(sel.toString() || '').trim();
+    if (text.length < 1 || text.length > 60) { const b = $('#eli5Bubble'); if (b) b.hidden = true; return; }
+    const raw = sel.anchorNode;
+    const el = raw && (raw.nodeType === 3 ? raw.parentElement : raw);
+    const item = el && el.closest('.para-item');
+    if (!item) return;
+    const p = paraByRound(Number(item.dataset.round));
+    if (!p) return;
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    S.eli5Selection = { text, pid: p.id, paragraph: p.text, rect };
+    const b = $('#eli5Bubble');
+    if (b) {
+      b.hidden = false;
+      b.style.left = `${clamp(rect.left, 8, innerWidth - 100)}px`;
+      b.style.top = `${clamp(rect.bottom + 6, 8, innerHeight - 50)}px`;
+    }
+  });
   const tip = $('#quoteTip');
   if (tip) tip.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     e.stopPropagation();
-    if (b.dataset.act === 'propagate') propagateNode(b.dataset.node || S.selected);
+    const id = b.dataset.node || S.selected;
+    if (b.dataset.act === 'propagate') propagateNode(id);
+    else if (b.dataset.act === 'eli5-node') {
+      const n = nodeById(id);
+      if (n && n.src) {
+        const p = paraByPid(n.src.para);
+        if (p) openEli5({ kind: 'passage', text: n.title, pid: n.src.para, paragraph: p.text, anchor: tip.getBoundingClientRect() });
+      }
+    }
   });
   const input = $('#composerInput');
   if (input) {
@@ -1080,7 +1327,10 @@ function cycleTheme() {
 }
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
-  if (!el) return;
+  if (!el) {
+    if (S.eli5 && !e.target.closest('#eli5Card,#eli5Bubble')) closeEli5();
+    return;
+  }
   const act = el.dataset.act;
   if (act === 'append') {
     const i = $('#composerInput');
@@ -1099,6 +1349,35 @@ document.addEventListener('click', async (e) => {
   else if (act === 'trunk') { S.mainOnly = !S.mainOnly; S.fitPending = true; render(); }
   else if (act === 'fold') { S.expandedChapters.clear(); S.fitPending = true; render(); }
   else if (act === 'propagate') { await propagateNode(el.dataset.node || S.selected); }
+  else if (act === 'eli5-close') closeEli5();
+  else if (act === 'eli5-bubble') {
+    const sel = S.eli5Selection;
+    if (sel) openEli5({ kind: 'term', text: sel.text, pid: sel.pid, paragraph: sel.paragraph, anchor: sel.rect });
+  }
+  else if (act === 'eli5-passage') {
+    const p = paraByRound(Number(el.dataset.round));
+    if (p) openEli5({ kind: 'passage', text: p.text.slice(0, 24), pid: p.id, paragraph: p.text, anchor: el.getBoundingClientRect() });
+  }
+  else if (act === 'eli5-deeper') eli5Deeper();
+  else if (act === 'eli5-variant') eli5Variant();
+  else if (act === 'eli5-known') eli5Known();
+  else if (act === 'eli5-evidence') eli5Evidence(el.dataset.para, el.dataset.quote);
+  else if (act === 'lens-reset') { S.lens = { ...DEFAULT_LENS, domains: { ...DEFAULT_LENS.domains }, known: [] }; saveLens(); renderDebug(); setToast('Reader Lens 已重置。'); }
+  else if (act === 'lens-edit') { S.lensEditing = !S.lensEditing; renderDebug(); }
+  else if (act === 'lens-save') {
+    const ta = $('#lensTextArea');
+    if (ta) {
+      try {
+        const next = parseLens(ta.value);
+        if (!String(ta.value).includes('reader-lens')) throw new Error('缺少 reader-lens');
+        S.lens = next;
+        saveLens();
+        S.lensEditing = false;
+        renderDebug();
+        setToast('Reader Lens 已保存。');
+      } catch (e) { setToast('透镜 S-expr 格式不对：' + e.message); }
+    }
+  }
 });
 document.addEventListener('keydown', (e) => {
   const tag = (e.target.tagName || '').toLowerCase();
@@ -1110,6 +1389,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
+    if (S.eli5) { closeEli5(); return; }
     if (S.debug) { toggleDebug(); return; }
     if (S.propagate) { S.propagate = null; render(); return; }
     if (S.selected) { S.selected = null; hideQuote(); render(); return; }
@@ -1126,6 +1406,9 @@ window.addEventListener('resize', () => {
 
 /* ── 启动 ───────────────────────────────────────────────── */
 async function boot() {
+  S.lens = loadLens();
+  S.eli5Cache = loadEli5Cache();
+  refreshEli5Marks();
   S.sessionId = newSessionId();
   S.window = 1;
   S.prefetchOff = new URLSearchParams(location.search).get('prefetch') === '0';

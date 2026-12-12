@@ -1,0 +1,134 @@
+; aura-prism/prism/eli5 — 概念/段落的小白解析：在线 DeepSeek + 诚实离线回退 + 有界缓存。
+; 原文依据必须逐字命中段落；类比永远标注「通俗类比」，不冒充原文。
+(export eli5:answer eli5:preheat eli5:stats)
+(require "std/string" all:)
+(require "std/list" all:)
+(require "prism/text" all:)
+(require "prism/compile" all:)
+
+(define (L v) (cond ((vector? v) (vector->list v)) ((list? v) v) (else (list))))
+(define (take xs n) (if (or (null? xs) (<= n 0)) (list) (cons (car xs) (take (cdr xs) (- n 1)))))
+(define (has-any? s ws) (let ((low (string-downcase s))) (not (null? (filter (lambda (w) (string-contains? low w)) ws)))))
+(define (trimq s) (text:trim (if (string? s) s "")))
+(define *eli5-cache* (make-hash))
+(define *eli5-hits* 0)
+(define *eli5-warmed* 0)
+(define (cache-key session pid kind text depth variant)
+  (string-append session "|" pid "|" kind "|" text "|" (number->string depth) "|" (number->string variant)))
+(define (eli5:stats)
+  (hash "entries" (length (hash-keys *eli5-cache*)) "hits" *eli5-hits* "warmed" *eli5-warmed* "limit" 64))
+(define (cache-put key v)
+  (if (>= (length (hash-keys *eli5-cache*)) 64)
+      (let ((ks (hash-keys *eli5-cache*)))
+        (if (not (null? ks)) (hash-remove! *eli5-cache* (car ks)) #f))
+      #f)
+  (hash-set! *eli5-cache* key v)
+  v)
+(define (pick-sentence term p)
+  (let* ((ss (filter (lambda (s) (>= (string-length (text:trim s)) 6)) (text:sentences p)))
+         (hit (filter (lambda (s) (text:contains? s term)) ss))
+         (def (filter (lambda (s) (and (text:contains? s term)
+                                       (has-any? s (list "是指" "指的是" "称为" "就是" "即" "意味着" "本质")))) ss)))
+    (cond ((not (null? def)) (car def))
+          ((not (null? hit)) (car hit))
+          ((not (null? ss)) (car ss))
+          (else ""))))
+(define (offline-answer session kind term pid paragraph depth note)
+  (if (string=? kind "passage")
+      (let* ((ss (filter (lambda (s) (>= (string-length (text:trim s)) 6)) (text:sentences paragraph)))
+             (q (if (null? ss) "" (car ss)))
+             (plain (if (>= (string-length q) 4) (string-append "这一段的意思是：" q) "原文这一段没有足够完整的句子。"))
+             (ev (if (>= (string-length q) 4) (hash "paragraph_id" pid "quote" q) (hash "paragraph_id" pid "quote" ""))))
+        (hash "ok" #t "plain" plain "analogy" "" "analogy_domain" "life"
+              "role_in_article" "这一段在全文里继续推进主线。" "evidence" ev
+              "depth" depth "variant" 0 "source" "offline" "note" note "cached" #f))
+      (let* ((q (pick-sentence term paragraph))
+             (hit (and (>= (string-length q) 4) (text:contains? q term)))
+             (defined (and hit (has-any? q (list "是指" "指的是" "称为" "就是" "即" "意味着" "本质"))))
+             (plain (cond (defined (string-append "原文给出的解释是：" q))
+                          (hit (string-append "原文没有直接解释「" term "」；它出现在：" q))
+                          (else (string-append "原文没有直接解释「" term "」。"))))
+             (role "它在本段里用于支撑这一段的主结论。")
+             (ev (if hit (hash "paragraph_id" pid "quote" q) (hash "paragraph_id" pid "quote" ""))))
+        (hash "ok" #t "plain" plain "analogy" "" "analogy_domain" "life"
+              "role_in_article" role "evidence" ev "depth" depth "variant" 0
+              "source" "offline" "note" note "cached" #f))))
+(define (valid-domain d) (if (text:in? d (list "engineering" "life" "finance" "other")) d "life"))
+(define (llm-answer session kind term pid paragraph context depth variant lens mode)
+  (if (or (string=? mode "offline") (not (compile:llm-ready?))) #f
+      (let* ((sys (string-append
+                   "你是 Aura-Prism 的小白解析器。只输出一个 JSON 对象，不要 Markdown。\n"
+                   "字段：{\"plain\":\"一句话大白话\",\"analogy\":\"生活类比，可为空串\","
+                   "\"analogy_domain\":\"engineering|life|finance|other\","
+                   "\"role_in_article\":\"它在本文这一段里起什么作用\","
+                   "\"evidence\":\"从本段逐字复制的原文依据句\",\"note\":\"可空\"}\n"
+                   "要求：像给完全不懂这个领域的朋友解释；禁止未解释的术语；类比必须来自日常生活；"
+                   "evidence 必须逐字出现在本段原文；depth 越大越短、越具体；variant 变化时换一个不同类比。\n"
+                   "读者透镜（只影响解释方式，不改变原文依据）：" (if (string=? lens "") "无" lens)))
+             (user (string-append "kind：" kind "\ndepth：" (number->string depth) "\nvariant：" (number->string variant)
+                                  "\n术语/段落：" term "\n本段原文：\n" paragraph
+                                  "\n已读图谱摘要：" (if (string=? context "") "尚无" context)))
+             (r (compile:chat (list (hash "role" "system" "content" sys) (hash "role" "user" "content" user)))))
+        (if (not (car r)) #f
+            (let* ((raw (cadr r))
+                   (i (string-index raw "{" 0))
+                   (j (let loop ((k (- (string-length raw) 1))) (cond ((< k 0) -1) ((= (string-ref raw k) 125) k) (else (loop (- k 1))))))
+                   (obj (if (and (>= i 0) (>= j i)) (try (json-parse (substring raw i (+ j 1))) (catch (e) #f)) #f)))
+              (if (not (hash? obj)) #f
+                  (let* ((plain (trimq (hash-ref obj "plain" "")))
+                         (analogy (trimq (hash-ref obj "analogy" "")))
+                         (domain (valid-domain (trimq (hash-ref obj "analogy_domain" "life"))))
+                         (role (trimq (hash-ref obj "role_in_article" "")))
+                         (q (trimq (hash-ref obj "evidence" "")))
+                         (note (trimq (hash-ref obj "note" "")))
+                         (q-ok (and (>= (string-length q) 4) (text:contains? paragraph q))))
+                    (if (or (< (string-length plain) 6) (< (string-length role) 4)) #f
+                        (hash "ok" #t "plain" plain "analogy" analogy "analogy_domain" domain
+                              "role_in_article" role
+                              "evidence" (hash "paragraph_id" pid "quote" (if q-ok q ""))
+                              "depth" depth "variant" variant "source" "deepseek"
+                              "note" (if q-ok note (if (string=? note "") "原文依据未能在本段命中，已隐藏依据。" note))
+                              "cached" #f)))))))))
+(define (eli5:answer session kind term pid paragraph context depth variant lens mode)
+  (let* ((key (cache-key session pid kind term depth variant))
+         (hit (hash-ref *eli5-cache* key #f)))
+    (if (hash? hit)
+        (begin (set! *eli5-hits* (+ *eli5-hits* 1))
+               (let ((out (hash-copy hit))) (hash-set! out "cached" #t) out))
+        (let* ((ans (or (llm-answer session kind term pid paragraph context depth variant lens mode)
+                        (offline-answer session kind term pid paragraph depth
+                                        (if (and (not (string=? mode "offline")) (compile:llm-ready?))
+                                            "DeepSeek 调用失败或输出不合格，已回退离线原文释义。"
+                                            "离线基础模式：只抽取原文释义，不生成类比。")))))
+          (cache-put key ans)
+          ans))))
+(define (quoted-terms p)
+  (let loop ((i 0) (out (list)))
+    (if (>= i (string-length p)) (reverse out)
+        (let ((c (string-ref p i)))
+          (cond ((or (= c 8220) (= c 12300))
+                 (let* ((close (if (= c 8220) 8221 12301))
+                        (j (let search ((k (+ i 1))) (cond ((>= k (string-length p)) -1) ((= (string-ref p k) close) k) (else (search (+ k 1)))))))
+                   (if (> j (+ i 1))
+                       (loop (+ j 1) (cons (substring p (+ i 1) j) out))
+                       (loop (+ i 1) out))))
+                (else (loop (+ i 1) out)))))))
+(define (candidate-terms p)
+  (let* ((qs (filter (lambda (s) (and (>= (string-length s) 2) (<= (string-length s) 24))) (quoted-terms p)))
+         (keys (filter (lambda (s) (not (null? (filter (lambda (m) (text:contains? p m)) (list "然而" "但问题在于" "关键在于" "意味着")))))
+                       (text:sentences p))))
+    (if (not (null? qs)) (take qs 2)
+        (if (not (null? keys)) (list (car keys)) (list)))))
+(define (eli5:preheat session pid paragraph context mode lens)
+  (if (or (string=? mode "offline") (not (compile:llm-ready?))) 
+      (hash "ok" #t "skipped" "offline" "warmed" 0)
+      (let* ((cs (take (candidate-terms paragraph) 2))
+             (n (length cs)))
+        (for-each (lambda (term)
+                    (if (and (> (string-length term) 0) (not (string-contains? lens term)))
+                        (begin
+                          (eli5:answer session "term" term pid paragraph context 1 0 lens mode)
+                          (set! *eli5-warmed* (+ *eli5-warmed* 1)))
+                        #f))
+                  cs)
+        (hash "ok" #t "warmed" n "terms" (gate:arr cs)))))

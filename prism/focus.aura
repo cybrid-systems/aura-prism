@@ -234,10 +234,11 @@
                ((not (text:contains? p (list-ref (car xs) 3))) #f)
                ((not (quote-ok? (list-ref (car xs) 3))) #f)
                (else (loop (cdr xs)))))))
-(define (llm-gen p n prev-core summary mode)
+(define (llm-gen p n prev-core summary mode lens)
   (if (or (string=? mode "offline") (not (compile:llm-ready?))) #f
       (let* ((user (string-append "已读摘要：" (if (string=? summary "") "尚无" summary)
                                   "\n上一段主结论：" (if (string=? prev-core "") "无" prev-core)
+                                  "\n读者透镜（只影响解释粒度/类比，不改变原文依据）：" (if (string=? lens "") "无" lens)
                                   "\n本段原文：\n" p))
              (msgs (list (hash "role" "system" "content" focus-grammar)
                          (hash "role" "user" "content" user)))
@@ -261,10 +262,10 @@
                     (hash "drafts" drafts "core" core "question" q "explain" ex
                           "mode" "llm" "note" ""))))))))
 
-(define (generate p n prev-core summary mode provided)
+(define (generate p n prev-core summary mode provided lens)
   (cond ((not (null? provided)) (gen-from-drafts p n prev-core provided))
         (else
-         (let ((lg (llm-gen p n prev-core summary mode)))
+         (let ((lg (llm-gen p n prev-core summary mode lens)))
            (if lg lg
                (offline-gen p n prev-core
                             (if (and (not (string=? mode "offline")) (compile:llm-ready?))
@@ -286,8 +287,8 @@
 (define (pf-offline? mode) (or (string=? mode "offline") (not (compile:llm-ready?))))
 (define (hstr o k d) (let ((v (hash-ref o k d))) (if (string? v) v d)))
 (define (hnum o k d) (let ((v (hash-ref o k d))) (if (number? v) v d)))
-(define (pkey session window n prev-id prev-title summary text)
-  (string-append session "|" (num->str window) "|" (num->str n) "|" prev-id "|" prev-title "|" summary "|" text))
+(define (pkey session window n prev-id prev-title summary text lens)
+  (string-append session "|" (num->str window) "|" (num->str n) "|" prev-id "|" prev-title "|" summary "|" text "|" lens))
 (define (pf-pending-count)
   (length (filter (lambda (k) (let ((e (hash-ref *prefetch* k #f))) (and (hash? e) (string=? (hash-ref e "status" "") "pending"))))
                   (hash-keys *prefetch*))))
@@ -301,13 +302,13 @@
         (hash-set! g "drafts" (map (lambda (d) (L d)) (L (hash-ref g "drafts" (list)))))
         g)
       #f))
-(define (pf-entry session window n prev-id prev-title summary mode)
+(define (pf-entry session window n prev-id prev-title summary mode lens)
   (hash "status" "pending" "fid" #f "gen" #f "session" session "window" window "n" n
-        "prev_id" prev-id "prev_title" prev-title "summary" summary "mode" mode
+        "prev_id" prev-id "prev_title" prev-title "summary" summary "mode" mode "lens" lens
         "ts" (monotonic-ms) "consumed" #f))
-(define (pf-run key text n prev-id prev-title summary mode)
+(define (pf-run key text n prev-id prev-title summary mode lens)
   (if (not (hash-ref *prefetch* key #f)) #f
-  (let* ((g (try (generate (text:collapse text) n prev-title summary mode (list)) (catch (e) #f)))
+  (let* ((g (try (generate (text:collapse text) n prev-title summary mode (list) lens) (catch (e) #f)))
          (js (if (hash? g) (try (json-encode g) (catch (e) #f)) #f))
          (e (hash-ref *prefetch* key #f)))
     (if (hash? e)
@@ -318,7 +319,7 @@
                            "session" (hash-ref e "session" "") "window" (hash-ref e "window" 0)
                            "n" (hash-ref e "n" 0) "prev_id" (hash-ref e "prev_id" "")
                            "prev_title" (hash-ref e "prev_title" "") "summary" (hash-ref e "summary" "")
-                           "mode" (hash-ref e "mode" mode) "ts" (hash-ref e "ts" (monotonic-ms))
+                           "mode" (hash-ref e "mode" mode) "lens" (hash-ref e "lens" lens) "ts" (hash-ref e "ts" (monotonic-ms))
                            "consumed" #f "done" (monotonic-ms)))
           (if (and (hash? g) (string? js)) (set! *pf-ready* (+ *pf-ready* 1)))
           (pf-trim)))
@@ -348,12 +349,13 @@
   (let* ((text (hstr item "text" "")) (n (hnum item "n" 0))
          (prev-id (hstr item "prev_main_id" "")) (prev-title (hstr item "prev_main_title" ""))
          (summary (hstr item "summary" ""))
-         (key (pkey session window n prev-id prev-title summary text)))
+         (lens (hstr item "lens" ""))
+         (key (pkey session window n prev-id prev-title summary text lens)))
     (if (or (< (string-length (text:trim text)) 6) (< n 1) (hash-ref *prefetch* key #f))
         0
         (begin
-          (hash-set! *prefetch* key (pf-entry session window n prev-id prev-title summary mode))
-          (pf-run key text n prev-id prev-title summary mode)
+          (hash-set! *prefetch* key (pf-entry session window n prev-id prev-title summary mode lens))
+          (pf-run key text n prev-id prev-title summary mode lens)
           (set! *pf-submitted* (+ *pf-submitted* 1))
           1))))
 (define (focus:prefetch session window mode items)
@@ -368,9 +370,9 @@
           (let* ((first (car xs))
                  (accepted (if (< (pf-pending-count) lim) (pf-submit s w mode first) 0)))
             (begin (pf-trim) (hash "ok" #t "accepted" accepted "prefetch" (focus:prefetch-stats))))))))
-(define (pf-lookup session window n prev-id prev-title summary text)
+(define (pf-lookup session window n prev-id prev-title summary text lens)
   (if (string=? session "") #f
-      (let* ((key (pkey session window n prev-id prev-title summary text))
+      (let* ((key (pkey session window n prev-id prev-title summary text lens))
              (e (hash-ref *prefetch* key #f))
              (st (if (hash? e) (hash-ref e "status" "") "")))
         (cond ((string=? st "ready")
@@ -559,7 +561,7 @@
          (md (initial-mode (if (string? mode) mode "auto"))))
     (state-json (new-local tt md (initial-note md)))))
 
-(define (step-run text n drafts-in prev-id prev-title clusters-in summary mode session window page chapter)
+(define (step-run text n drafts-in prev-id prev-title clusters-in summary mode session window page chapter lens)
   (let* ((p (text:collapse text))
          (md (if (and (string? mode) (not (string=? mode ""))) mode "auto"))
          (sess (if (string? session) session ""))
@@ -573,8 +575,8 @@
                                "main_title" (if (string? prev-title) prev-title "")))
     (let* ((pc (prev-core s))
            (sum (hash-ref s "summary" ""))
-           (hit (pf-lookup sess win n (if (string? prev-id) prev-id "") pc sum p))
-           (gen (if hit hit (generate p n pc sum md provided)))
+           (hit (pf-lookup sess win n (if (string? prev-id) prev-id "") pc sum p (if (string? lens) lens "")))
+           (gen (if hit hit (generate p n pc sum md provided (if (string? lens) lens ""))))
            (_ (merge-step! s p n gen pg ch))
            (st (hash-ref s "state")))
       (hash "ok" #t "session" "focus" "round" n "para" n "title" (hash-ref s "title")
@@ -593,9 +595,9 @@
             "drafts" (draft-list->json (hash-ref gen "drafts" (list)))))))
 
 (define (focus:step text n drafts-in prev-id prev-title clusters-in summary mode)
-  (step-run text n drafts-in prev-id prev-title clusters-in summary mode "" 0 0 ""))
-(define (focus:step-meta text n drafts-in prev-id prev-title clusters-in summary mode session window page chapter)
-  (step-run text n drafts-in prev-id prev-title clusters-in summary mode session window page chapter))
+  (step-run text n drafts-in prev-id prev-title clusters-in summary mode "" 0 0 "" ""))
+(define (focus:step-meta text n drafts-in prev-id prev-title clusters-in summary mode session window page chapter lens)
+  (step-run text n drafts-in prev-id prev-title clusters-in summary mode session window page chapter lens))
 
 (define (build-run title paragraphs drafts-in mode)
   (let* ((tt (if (and (string? title) (> (string-length (string-trim title)) 0)) (string-trim title) "逐段理解"))
@@ -610,7 +612,7 @@
                  (n (+ i 1))
                  (pc (prev-core s))
                  (provided (if (< i (length ds)) (json->drafts (list-ref ds i)) (list)))
-                 (gen (generate p n pc (summary-text s) md provided))
+                 (gen (generate p n pc (summary-text s) md provided ""))
                  (_ (merge-step! s p n gen 0 "")))
             (loop (+ i 1) (cons (draft-list->json (hash-ref gen "drafts" (list))) out)))))))
 

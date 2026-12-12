@@ -26,3 +26,4 @@ curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null || { echo "服务启动
 BASE_URL="http://127.0.0.1:$PORT" E2E_SHOTS="${E2E_SHOTS:-e2e/screenshots}" node e2e/smoke.mjs
 if [ ! -f e2e/fixtures/long-tech.pdf ]; then (cd e2e && node make-pdf.mjs); fi
 BASE_URL="http://127.0.0.1:$PORT" E2E_SHOTS="${E2E_SHOTS:-e2e/screenshots}" node e2e/pdf.mjs
+BASE_URL="http://127.0.0.1:$PORT" E2E_SHOTS="${E2E_SHOTS:-e2e/screenshots}" node e2e/eli5.mjs

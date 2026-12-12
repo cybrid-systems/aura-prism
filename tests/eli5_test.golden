@@ -1,0 +1,6 @@
+(answer offline 1 #f #t #t)
+(cache #t 1)
+(depth3 3 0 )
+(preheat offline 0)
+(missing #t 0)
+(stats #t 64)
