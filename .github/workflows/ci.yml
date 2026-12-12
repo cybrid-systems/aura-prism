@@ -7,5 +7,4 @@ jobs:
       image: ghcr.io/cybrid-systems/aura:nightly
     steps:
       - uses: actions/checkout@v4
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: aura test
