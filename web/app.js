@@ -557,7 +557,7 @@ function drawerHTML() {
     body = `<div class="card"><h3>原文核对</h3><div>${g && g.ok ? '<b style="color:var(--ok)">全部通过</b>' : '<b class="err">有未通过项</b>'} · 原文依据 ${st.anchors_ok || 0}/${st.anchors || 0} · ${st.nodes || 0} 个内容 · ${st.relations || 0} 条关系</div>${(g && g.errors || []).length ? `<div style="margin-top:10px">${g.errors.map((e) => `<div class="err small">${esc(e.code)} · ${esc(e.node || '')} · ${esc(e.message)}</div>`).join('')}</div>` : '<div class="small mut" style="margin-top:8px">每条引文都能在原文对应段落逐字找到。</div>'}</div>`;
   } else {
     body = `<div class="card"><h3>本轮运行</h3><div class="small" style="line-height:1.8">模式：${esc(dbg.mode || (d && d.mode) || '样例')}<br>耗时：${dbg.elapsed != null ? dbg.elapsed + ' ms' : '未记录'}<br>输入：${dbg.chars != null ? dbg.chars + ' 字' : ((d && d.text || '').length + ' 字')}<br>尝试：${dbg.attempts != null ? dbg.attempts : '—'}</div>${(dbg.notes || []).length ? `<div class="small mut" style="margin-top:8px">${dbg.notes.map(esc).map((x) => `<div>· ${x}</div>`).join('')}</div>` : ''}</div>
-      <div class="card"><div class="row"><h3 style="flex:1">最近请求</h3><button class="btn small" data-act="copy" data-kind="curl">复制 curl</button></div>${S.log.slice(0, 12).map((r, i) => `<div class="req ${i === S.logSel ? 'sel' : ''}" data-act="log-sel" data-i="${i}"><span>${r.method} ${esc(r.path)}</span><span>${r.status || '—'} · ${r.ms}ms</span></div>`).join('') || '<div class="empty">还没有请求。</div>'}</div>`;
+      <div class="card"><div class="row"><h3 style="flex:1">最近请求</h3><button class="btn small" data-act="copy" data-kind="curl">复制 curl</button></div>${S.log.slice(0, 12).map((r, i) => `<div class="req ${i === S.logSel ? 'sel' : ''}" data-act="log-sel" data-i="${i}"><span>${r.method} ${esc(r.path)}${r.error ? ' · <b class="err">' + esc(r.error) + '</b>' : ''}</span><span>${r.status || '—'} · ${r.ms}ms</span></div>`).join('') || '<div class="empty">还没有请求。</div>'}</div>`;
   }
   return `<div class="scrim" data-act="close-drawer"></div><aside class="drawer" role="dialog" aria-label="开发者抽屉"><div class="drawer-head"><h2>开发者抽屉</h2><span class="mut small">⌘I / Ctrl+I</span><span class="grow"></span><button class="tool-btn" data-act="close-drawer">${icon('close')}</button></div><div class="drawer-tabs">${tabs.map(([k, v]) => `<button class="${S.drawerTab === k ? 'on' : ''}" data-act="drawer-tab" data-tab="${k}">${v}</button>`).join('')}</div><div class="drawer-body">${body}</div></aside>`;
 }
@@ -869,4 +869,27 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => { if (!e.target.closest('#drop')) e.preventDefault(); });
 
+// 本机开发：轮询页面资源摘要，改完自动刷新；?dev=0 可关闭。
+let devHash = null;
+function startDevPoll() {
+  if (!['localhost', '127.0.0.1', '::1'].includes(location.hostname)) return;
+  if (new URLSearchParams(location.search).get('dev') === '0') return;
+  const tick = async () => {
+    try {
+      const r = await fetch('/api/dev/version', { cache: 'no-store' });
+      if (r.ok) {
+        const v = await r.json();
+        if (devHash && v.hash !== devHash && !S.compiling && !S.paste) {
+          setToast('检测到前端文件变化，正在刷新…');
+          setTimeout(() => location.reload(), 350);
+          return;
+        }
+        devHash = v.hash;
+      }
+    } catch (e) { /* 服务重启中：下次再试 */ }
+    setTimeout(tick, 2500);
+  };
+  tick();
+}
 boot();
+startDevPoll();

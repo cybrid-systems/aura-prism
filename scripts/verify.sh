@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# 一条命令验证 Aura-Prism：单元测试 + 启动 + HTTP 冒烟 +（可用时）浏览器冒烟。
+# 任一步失败以非零状态退出；跳过的步骤会明确打印，不伪装成通过。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+AURA_BIN="${AURA:-aura}"
+PASS=0
+FAIL=0
+SKIP=0
+TMP="$(mktemp -d)"
+LOG="$TMP/server.log"
+SERVER_PID=""
+
+cleanup() {
+  if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+ok()   { PASS=$((PASS+1)); printf '  \033[32m✓\033[0m %s\n' "$1"; }
+bad()  { FAIL=$((FAIL+1)); printf '  \033[31m✗\033[0m %s\n' "$1"; }
+skip() { SKIP=$((SKIP+1)); printf '  \033[33m–\033[0m %s（已跳过）\n' "$1"; }
+section() { printf '\n%s\n' "$1"; }
+
+free_port() {
+  local p
+  for p in $(seq 8787 8820); do
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+      echo "$p"
+      return 0
+    fi
+  done
+  echo 8799
+}
+
+http_status() {
+  local method="$1" path="$2" data="${3:-}"
+  if [ -n "$data" ]; then
+    curl -sS -m 15 -o "$TMP/body" -w '%{http_code}' -X "$method" \
+      -H 'Content-Type: application/json' --data-binary "$data" "$BASE$path"
+  else
+    curl -sS -m 15 -o "$TMP/body" -w '%{http_code}' -X "$method" "$BASE$path"
+  fi
+}
+
+expect_http() {
+  local name="$1" method="$2" path="$3" want="$4" needle="${5:-}" data="${6:-}"
+  local code
+  code="$(http_status "$method" "$path" "$data")"
+  if [ "$code" != "$want" ]; then
+    bad "$name（期望 HTTP $want，实际 $code）"
+    return 1
+  fi
+  if [ -n "$needle" ] && ! grep -q -- "$needle" "$TMP/body"; then
+    bad "$name（响应缺少 $needle）"
+    return 1
+  fi
+  ok "$name"
+}
+
+section '1/4 单元测试'
+if "$AURA_BIN" test 2>&1 | tee "$TMP/test.log" | tail -20; then
+  if grep -q '0 failed' "$TMP/test.log"; then ok 'aura test'; else bad 'aura test 有失败用例'; fi
+else
+  bad 'aura test 执行失败'
+fi
+
+section '2/4 启动服务'
+PORT="$(free_port)"
+BASE="http://127.0.0.1:$PORT"
+printf '  端口 %s\n' "$PORT"
+PORT="$PORT" HOST=127.0.0.1 "$AURA_BIN" run --grant network >"$LOG" 2>&1 &
+SERVER_PID=$!
+READY=0
+for _ in $(seq 1 100); do
+  if curl -fsS -m 1 "$BASE/api/health" >/dev/null 2>&1; then READY=1; break; fi
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then break; fi
+  sleep 0.2
+done
+if [ "$READY" = 1 ]; then
+  ok "服务已启动 $BASE"
+else
+  bad '服务未能启动'
+  sed -n '1,20p' "$LOG"
+  printf '\n结果：%d 通过，%d 失败，%d 跳过\n' "$PASS" "$FAIL" "$SKIP"
+  exit 1
+fi
+
+section '3/4 接口与页面冒烟'
+expect_http '首页' GET '/' 200 'app.js'
+expect_http '前端脚本' GET '/app.js' 200 'viewArguments'
+expect_http '前端样式' GET '/app.css' 200 '--accent'
+expect_http '/api/health' GET '/api/health' 200 '"ok":true'
+expect_http '/api/dev/version' GET '/api/dev/version' 200 '"hash"'
+expect_http '/api/samples' GET '/api/samples' 200 'paper-attention'
+expect_http '/api/doc/<id>' GET '/api/doc/cache-consistency' 200 '"gate"'
+expect_http '/api/compile（离线）' POST '/api/compile' 200 '"edsl"' \
+  '{"text":"缓存会过期。\n\n因此需要 TTL。\n\n例如实验显示陈旧读降到 0.05%。","title":"验证样例","mode":"offline"}'
+expect_http '/api/propagate' POST '/api/propagate' 200 '"affected"' \
+  '{"doc":"cache-consistency","disabled":["fast-fill"]}'
+expect_http '/api/diff' POST '/api/diff' 200 '"summary"' \
+  '{"a":"monolith-first","b":"services-first"}'
+expect_http '/api/gate' POST '/api/gate' 200 '"gate"' \
+  '{"edsl":"(doc t (title \"T\") (claim k \"缓存会过期\" thesis (src p1 \"缓存会过期\")))","text":"缓存会过期。"}'
+expect_http '/api/model' POST '/api/model' 200 '"results"' \
+  '{"doc":"cache-consistency","model":"stale","values":{"ttl":60,"dd":1}}'
+
+section '4/4 错误契约'
+expect_http '非法 JSON → 400' POST '/api/compile' 400 '"E_BAD_JSON"' '{bad json'
+expect_http '缺少 text → 400' POST '/api/compile' 400 '"E_EMPTY"' '{}'
+expect_http '未知文档 → 404' GET '/api/doc?id=missing' 404 '"E_NOT_FOUND"'
+expect_http '短引文 → 200 + 核对失败' POST '/api/gate' 200 '"ok":false' \
+  '{"edsl":"(doc t (claim k \"x\" thesis (src p1 \"缓存永不过期\")))","text":"缓存会过期。"}'
+
+if command -v node >/dev/null 2>&1 && [ -f "$ROOT/e2e/smoke.mjs" ]; then
+  if (cd "$ROOT/e2e" && node -e "require('playwright')" >/dev/null 2>&1); then
+    if (cd "$ROOT" && BASE_URL="$BASE" node e2e/smoke.mjs) 2>&1 | tail -30; then
+      ok '浏览器冒烟'
+    else
+      bad '浏览器冒烟'
+    fi
+  else
+    skip '浏览器冒烟（e2e 依赖未安装：cd e2e && npm install）'
+  fi
+else
+  skip '浏览器冒烟（e2e/smoke.mjs 或 Node 不可用）'
+fi
+
+printf '\n结果：%d 通过，%d 失败，%d 跳过\n' "$PASS" "$FAIL" "$SKIP"
+[ "$FAIL" -eq 0 ]

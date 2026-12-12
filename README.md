@@ -19,7 +19,16 @@ aura test                      # 4 组测试：解析 / 门禁 / 传播与 diff 
 aura run --grant network       # http://127.0.0.1:8787
 PORT=9000 HOST=0.0.0.0 aura run --grant network
 DEEPSEEK_API_KEY=... aura run --grant network   # Live LLM 编译；PRISM_LLM_MODEL 可换模型
+scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可用时）浏览器冒烟
 ```
+
+启动后终端会打印访问地址、编译模式、场景样例、快捷键与验证命令，不打印任何 Key。端口被占用时会提示换端口，例如 `PORT=8788 aura run --grant network`。
+
+**前端热加载**：`/`、`/index.html`、`/app.css`、`/app.js` 每次请求都从 `web/` 读取（`Cache-Control: no-store`），改完刷新浏览器即可，无需重启。静态路由是硬编码白名单，不能读取 `web/` 之外的文件。`/api/dev/version` 返回页面资源的摘要；本机开发时前端会轮询它，发现资源变化自动刷新。Aura 后端改动仍需重启。
+
+**错误契约**：所有 `/api/*` 错误返回
+`{"ok":false,"error":{"code":"E_BAD_JSON","message":"…中文…","hint":"…下一步…"}}`。
+常见机器码：`E_BAD_JSON`、`E_EMPTY`、`E_TOO_LARGE`、`E_UNSUPPORTED`、`E_NOT_FOUND`、`E_GATE_FAILED`、`E_LLM_FAILED`。非法 JSON 返回结构化 400，不是 500；成功响应沿用原有字段。
 
 项目骨架由 `aura new package aura-prism` 生成。`aura-` 前缀保留给官方索引包，所以 aura 0.3.9 下以应用形态运行（见 `aura.toml`）。
 
@@ -71,6 +80,7 @@ DEEPSEEK_API_KEY=... aura run --grant network   # Live LLM 编译；PRISM_LLM_MO
 | GET | `/api/health` | 服务状态、样例数、当前 LLM 模型（无 Key 时为 null） |
 | GET | `/api/samples` | 样例列表与门禁通过率 |
 | GET | `/api/doc/:id` | 样例的 EDSL 源码、规范化文档、段落、门禁报告（也支持 `/api/doc?id=`） |
+| GET | `/api/dev/version` | 页面资源摘要，用于开发时自动刷新 |
 | POST | `/api/compile` | `{text, title?, mode: auto\|offline\|llm}` → EDSL + 门禁 + 文档 |
 | POST | `/api/propagate` | `{doc, disabled: [id...]}` → 受影响节点（collapsed / weakened） |
 | POST | `/api/diff` | `{a, b}` → 共同概念 / 一致 / 冲突 / 独有 |
@@ -95,6 +105,7 @@ samples/               原创示例文章 (.md) + 预编译 EDSL (.aura)
 web/index.html         单页阅读器入口
 web/app.css            阅读器样式（浅色/深色跟随系统）
 web/app.js             阅读器状态机与视图
+scripts/verify.sh      一条命令完成测试、启动、接口冒烟与浏览器冒烟
 tests/                 aura test 用例与 golden
 ```
 
