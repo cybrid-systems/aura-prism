@@ -41,7 +41,7 @@ const S = {
   lastDebug: null, paper: null, readSession: null, session: null,
   readSteps: {}, readStep: null, readProgress: 1, readLoading: false, readError: null, readToken: 0, readPrefetch: {},
   sessionTurns: [], sessionPending: false, sessionViewTurn: null, sessionBusy: false,
-  states: {}, diffKey: null, diffError: null, openStep: null, graphScale: 1, recommendDismissed: false,
+  states: {}, diffKey: null, diffError: null, openStep: null, graphScale: 1, recommendDismissed: false, followup: null,
 };
 
 /* ── network ─────────────────────────────────────────────── */
@@ -184,7 +184,7 @@ async function openDoc(id, opts = {}) {
   S.scene = opts.scene || d.scene || 'read';
   S.view = opts.view || ((S.scene === 'read' && d.recommended_view) ? d.recommended_view : defaultView(S.scene));
   S.para = clamp(Number(opts.para) || 1, 1, Math.max(1, paras(d).length));
-  S.sel = null; S.highlight = null; S.disabled = new Set(); S.prop = null; S.openStep = null; S.graphScale = 1; S.recommendDismissed = false;
+  S.sel = null; S.highlight = null; S.disabled = new Set(); S.prop = null; S.openStep = null; S.graphScale = 1; S.recommendDismissed = false; S.followup = null;
   S.diffResult = null; S.diffLoading = false; S.diffKey = null;
   S.lastDebug = d.mode && d.mode !== 'sample' ? { mode: d.mode, elapsed: d.elapsed, chars: (d.text || '').length, attempts: d.attempts, notes: d.notes } : null;
   S.diffError = null;
@@ -386,7 +386,7 @@ function viewArguments(d) {
     const x1 = p.x + W, y1 = p.y + H / 2, x2 = q.x, y2 = q.y + H / 2;
     const col = r.type === 'refutes' ? 'var(--bad)' : r.type === 'contrasts' ? 'var(--assumption)' : 'var(--border-strong)';
     const path = dash ? `M${a.x + W / 2},${a.y + H} C${a.x + W / 2},${a.y + H + 56} ${b.x + W / 2},${b.y + H + 56} ${b.x + W / 2},${b.y + H}` : `M${x1},${y1} C${x1 + 36},${y1} ${x2 - 36},${y2} ${x2},${y2}`;
-    svg += `<path d="${path}" fill="none" stroke="${col}" stroke-width="1.3" ${dash ? 'stroke-dasharray="5 4"' : 'marker-end="url(#ar)"'}><title>${RN[r.type] || r.type}${r.label ? ' · ' + esc(r.label) : ''}</title></path>`;
+    svg += `<path d="${path}" fill="none" stroke="${col}" stroke-width="1.3" ${dash ? 'stroke-dasharray="5 4"' : 'marker-end="url(#ar)"'} data-act="relation-followup" data-from="${esc(r.from)}" data-to="${esc(r.to)}" style="cursor:pointer;pointer-events:stroke"><title>${RN[r.type] || r.type}${r.label ? ' · ' + esc(r.label) : ''}</title></path>`;
   }
   let mini = '';
   for (const n of ns) {
@@ -419,7 +419,7 @@ function nodeDetail(d, n) {
   const rels = (d.doc.relations || []).filter((r) => r.from === n.id || r.to === n.id);
   const name = (id) => (allNodes(d).find((x) => x.id === id) || { title: id }).title;
   const withdrawn = S.disabled.has(n.id);
-  return `<div class="card"><h3>${KN[kindOf(n)] || kindOf(n)}</h3><div class="big">${esc(n.title)}</div>${n.summary ? `<div class="mut small" style="margin-top:4px">${esc(n.summary)}</div>` : ''}<div class="small" style="margin-top:10px">${pageBadge(n.src?.para)}原文：<mark>${esc(n.src?.quote || '')}</mark></div>${rels.length ? `<div class="small mut" style="margin-top:8px">${rels.map((r) => `${esc(name(r.from))} —${RN[r.type] || r.type}→ ${esc(name(r.to))}${r.label ? '（' + esc(r.label) + '）' : ''}`).join('<br>')}</div>` : ''}<div class="row" style="margin-top:12px"><button class="btn small" data-act="toggle-node" data-id="${esc(n.id)}">${withdrawn ? '恢复这条内容' : '撤回这条内容，看看谁会塌'}</button><button class="btn small ghost" data-act="followup" data-id="${esc(n.id)}">追问依据</button></div></div>`;
+  return `<div class="card"><h3>${KN[kindOf(n)] || kindOf(n)}</h3><div class="big">${esc(n.title)}</div>${n.summary ? `<div class="mut small" style="margin-top:4px">${esc(n.summary)}</div>` : ''}<div class="small" style="margin-top:10px">${pageBadge(n.src?.para)}原文：<mark>${esc(n.src?.quote || '')}</mark></div>${rels.length ? `<div class="small mut" style="margin-top:8px">${rels.map((r) => `${esc(name(r.from))} —${RN[r.type] || r.type}→ ${esc(name(r.to))}${r.label ? '（' + esc(r.label) + '）' : ''}`).join('<br>')}</div>` : ''}<div class="row" style="margin-top:12px"><button class="btn small" data-act="toggle-node" data-id="${esc(n.id)}">${withdrawn ? '恢复这条内容' : '撤回这条内容，看看谁会塌'}</button><button class="btn small ghost" data-act="followup" data-id="${esc(n.id)}" data-q="withdraw">撤回推演</button><button class="btn small ghost" data-act="followup" data-id="${esc(n.id)}" data-q="evidence">原文依据</button><button class="btn small ghost" data-act="followup" data-id="${esc(n.id)}" data-q="premises">隐含前提</button><button class="btn small ghost" data-act="followup" data-id="${esc(n.id)}" data-q="free">自定义追问</button></div></div>`;
 }
 
 /* ── paper view (basic; expanded by paper mode issue) ───── */
@@ -843,6 +843,68 @@ function viewTree(d) {
   return `<div class="card"><h3>层级树</h3>${levels.size ? '<div class="small mut" style="margin-bottom:8px">按 (structure ...) 标注的层级</div>' : '<div class="small mut" style="margin-bottom:8px">由 supports / depends 关系推导</div>'}${roots2.length ? roots2.map((n) => renderNode(n, 0)).join('') : '<div class="empty">没有可展开的主题。</div>'}<div class="mut small" style="margin-top:8px">${d.doc.concepts.length} 个概念 · 点击任意节点回跳原文。</div></div>`;
 }
 
+function targetLabel(target) {
+  if (!target) return '当前内容';
+  if (target.kind === 'node') { const n = allNodes().find((x) => x.id === target.id); return n ? n.title : target.id; }
+  const name = (id) => (allNodes().find((x) => x.id === id) || { title: id }).title;
+  return `${name(target.from)} → ${name(target.to)}`;
+}
+function followupHTML() {
+  const f = S.followup; if (!f) return '';
+  const a = f.answer && f.answer.answer;
+  const gate = f.answer && f.answer.gate;
+  const qs = [['evidence', '原文依据'], ['withdraw', '撤回推演'], ['premises', '隐含前提'], ['free', '自定义追问']];
+  const grounded = (a && a.grounded) || [];
+  const inferred = (a && a.inferred) || [];
+  const prop = a && a.propagation;
+  return `
+    <div class="scrim" data-act="close-followup"></div>
+    <aside class="followup-panel" role="dialog" aria-label="追问">
+      <div class="followup-head"><div><div class="small mut">追问</div><div class="followup-title">${esc(targetLabel(f.target))}</div></div><span class="grow"></span><button class="tool-btn" data-act="close-followup">${icon('close')}</button></div>
+      <div class="q-tabs">${qs.map(([k, v]) => `<button class="${f.question === k ? 'on' : ''}" data-act="followup-q" data-q="${k}">${v}</button>`).join('')}</div>
+      <div class="followup-body">
+        ${f.loading ? '<div class="skeleton"></div><div class="skeleton" style="width:66%"></div><div class="small mut">正在核对原文与推理…</div>' : ''}
+        ${f.error ? `<div class="card err small">${esc(f.error)}</div>` : ''}
+        ${a ? `<div class="card"><div class="row"><h3 style="flex:1;margin:0">原文可验证依据</h3><span class="pill ok">${gate && gate.ok ? '已核对' : '部分降级'}</span></div>${grounded.length ? grounded.map((g) => `<button class="grounded-item" data-act="followup-grounded" data-node="${esc(g.node)}" data-para="${esc(g.para)}" data-quote="${esc(g.quote)}"><div class="small"><span class="pagebadge">${esc(pageLabel(g.para))}</span>${esc(g.text)}</div><div class="quote">「${esc(g.quote)}」</div></button>`).join('') : '<div class="empty">没有可直接核对的原文依据。</div>'}</div>
+          <div class="card inferred-card"><div class="row"><h3 style="flex:1;margin:0">模型外推说明</h3><span class="pill">非原文内容</span></div>${inferred.length ? inferred.map((x) => `<div class="inferred-item">${esc(x.text || '')}${(x.nodes || []).length ? `<div class="small mut">涉及：${(x.nodes || []).map(esc).join('、')}</div>` : ''}</div>`).join('') : '<div class="empty">没有额外外推。</div>'}</div>
+          ${prop ? `<div class="card"><h3>撤回推演</h3><div class="small">失去依据 <b class="err">${prop.collapsed}</b> 个、被削弱 <b>${prop.weakened}</b> 个。</div>${(prop.affected || []).map((x) => `<div class="item"><b>${esc(x.title)}</b><div class="small mut">${esc(x.state)}${(x.because || []).length ? ' · 原因链：' + x.because.map(esc).join(' → ') : ''}</div></div>`).join('')}<button class="btn small" data-act="followup-apply">在图上高亮</button></div>` : ''}
+          <div class="small mut">${gate ? `回答门禁：${gate.grounded} 条依据通过${gate.dropped ? `，${gate.dropped} 条降级` : ''}` : ''} ${f.answer.mode ? ` · ${f.answer.mode}` : ''}</div>` : ''}
+        ${f.question === 'free' ? `<div class="card"><h3>自定义追问</h3><textarea id="followupInput" class="field" rows="3" placeholder="关于这条内容的疑问…">${esc(f.custom || '')}</textarea><div class="row" style="margin-top:8px"><button class="btn small primary" data-act="followup-send">提问</button><span class="small mut">离线模式会提示需要 Live；原文依据仍可用。</span></div></div>` : ''}
+      </div>
+    </aside>`;
+}
+async function askFollowup() {
+  const f = S.followup; if (!f) return;
+  f.loading = true; f.error = null; renderOverlays();
+  try {
+    const d = doc();
+    const r = await api('/api/explain', { doc: refOf(d), target: f.target, question: f.question, text: f.custom || '', disabled: [...S.disabled] });
+    f.answer = r;
+  } catch (e) { f.error = e.message + (e.hint ? ' ' + e.hint : ''); }
+  f.loading = false; renderOverlays();
+}
+function openFollowup(target, question = 'evidence') {
+  S.followup = { target, question, answer: null, loading: question !== 'free', error: null, custom: '' };
+  renderOverlays();
+  if (question !== 'free') askFollowup();
+}
+function selectFollowupGrounded(el) {
+  const quote = el.dataset.quote || '';
+  const para = el.dataset.para || '';
+  S.followup = null;
+  if (quote && para) { S.highlight = { para, quote }; const i = paras().findIndex((p) => p.id === para); if (i >= 0) S.para = i + 1; }
+  refresh();
+  requestAnimationFrame(() => { const x = document.querySelector('.para.hl') || document.querySelector('.para.current'); if (x) x.scrollIntoView({ behavior: 'smooth', block: 'center' }); });
+}
+function applyFollowup() {
+  const f = S.followup; const prop = f && f.answer && f.answer.answer && f.answer.answer.propagation;
+  if (!prop) return;
+  S.disabled = new Set(prop.disabled || []);
+  S.states = {}; S.disabled.forEach((x) => S.states[x] = 'withdrawn');
+  (prop.affected || []).forEach((a) => S.states[a.id] = a.state);
+  S.prop = prop; S.followup = null; refresh();
+}
+
 /* ── overlays ────────────────────────────────────────────── */
 function renderOverlays() {
   const o = $('#overlays');
@@ -853,6 +915,7 @@ function renderOverlays() {
   if (S.palette) html += paletteHTML();
   if (S.help) html += helpHTML();
   if (S.paste) html += pasteHTML();
+  if (S.followup) html += followupHTML();
   if (S.compiling) html += compileHTML();
   if (S.menu) html += menuHTML();
   if (S.viewMenu) html += viewMenuHTML();
@@ -1205,7 +1268,13 @@ document.addEventListener('click', async (e) => {
   else if (act === 'node' || act === 'select-node') selectNode(el.dataset.id);
   else if (act === 'paper-step') { S.openStep = S.openStep === el.dataset.id ? null : el.dataset.id; selectNode(el.dataset.id); }
   else if (act === 'toggle-node') toggleNode(el.dataset.id);
-  else if (act === 'followup') { setToast('追问功能正在接入。'); }
+  else if (act === 'followup') openFollowup({ kind: 'node', id: el.dataset.id }, el.dataset.q || 'evidence');
+  else if (act === 'relation-followup') openFollowup({ kind: 'relation', from: el.dataset.from, to: el.dataset.to }, 'evidence');
+  else if (act === 'close-followup') { S.followup = null; renderOverlays(); }
+  else if (act === 'followup-q') { const f = S.followup; if (f) { f.question = el.dataset.q; f.answer = null; f.error = null; f.loading = el.dataset.q !== 'free'; renderOverlays(); if (el.dataset.q !== 'free') askFollowup(); } }
+  else if (act === 'followup-send') { const f = S.followup; const t = $('#followupInput'); if (f && t) { f.custom = t.value.trim(); if (f.custom) askFollowup(); } }
+  else if (act === 'followup-grounded') selectFollowupGrounded(el);
+  else if (act === 'followup-apply') applyFollowup();
   else if (act === 'prev') gotoPara(S.para - 1);
   else if (act === 'next') gotoPara(S.para + 1);
   else if (act === 'para') gotoPara(+el.dataset.n, false);

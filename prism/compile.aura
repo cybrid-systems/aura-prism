@@ -1,7 +1,7 @@
 ; aura-prism/prism/compile — 双模式编译器：DeepSeek Live 模式 / 确定性离线模式。
 ; 产物统一是 (doc ...) EDSL 源文本，必须过门禁；Live 模式失败时把门禁错误回喂给模型重试一次，
 ; 仍失败则回落到离线抽取器。
-(export compile:run compile:llm-ready? compile:model)
+(export compile:run compile:llm-ready? compile:model compile:chat)
 (require "std/string" all:)
 (require "std/list" all:)
 (require "std/net" all:)
@@ -60,6 +60,8 @@
                (content (if (hash? msg) (hash-ref msg "content" #f) #f)))
           (if (string? content) (list #t content)
               (list #f (string-append "响应里没有 content: " (substring raw 0 (min 160 (string-length raw))))))))))
+
+(define (compile:chat messages) (chat messages))
 
 (define (errors-text report)
   (let ((es (hash-ref report "errors" (list))))

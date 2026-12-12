@@ -1,0 +1,8 @@
+(evidence mode deterministic gate #t g (fast-fill cache-aside wt-risk advice ca-default) inf ())
+(relation mode deterministic gate #t g (fast-fill ca-default) inf (默认安全的前提是回填足够快))
+(withdraw mode deterministic gate #t g (advice ca-default thesis fast-fill) inf (撤回后失去依据 2 个、被削弱 1 个。受影响：缓存的本质是用一致性换延迟（weakened）、Cache-Aside 足以作为默认选择（collapsed）、Cache-Aside + 短 TTL，关键数据加延迟双删（collapsed）。))
+(prop 2 1)
+(premises mode deterministic gate #t g (read-heavy fast-fill) inf (以上是原文显式前提；隐含前提推断需要 Live 模式。))
+(free mode deterministic gate #t g (fast-fill cache-aside wt-risk advice ca-default) inf (自由追问需要 Live 模式（设置 DEEPSEEK_API_KEY）。))
+(gate-fake #f 1 1 1)
+(bad E_NOT_FOUND)

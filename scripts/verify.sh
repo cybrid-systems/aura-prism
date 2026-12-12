@@ -104,6 +104,10 @@ expect_http '时间线推荐' POST '/api/compile' 200 '"recommended_view":"timel
   '{"text":"首先，团队只做单体应用。\n\n随后流量增长，边界开始稳定。\n\n最终团队按业务边界拆出服务。\n\n因此拆分时机比拆分本身更重要。","mode":"offline"}'
 expect_http '论文样例结构' GET '/api/doc/paper-attention' 200 '"limitation"'
 expect_http '/api/paper' POST '/api/paper' 200 '"results"' '{"doc":"paper-attention"}'
+expect_http '/api/explain 原文依据' POST '/api/explain' 200 '"grounded"' \
+  '{"doc":"cache-consistency","target":{"kind":"node","id":"ca-default"},"question":"evidence"}'
+expect_http '/api/explain 撤回推演' POST '/api/explain' 200 '"propagation"' \
+  '{"doc":"cache-consistency","target":{"kind":"node","id":"fast-fill"},"question":"withdraw"}'
 expect_http '/api/read/open' POST '/api/read/open' 200 '"explain"' \
   '{"title":"验证伴读","text":"缓存会过期。\n\n例如实验显示 70% 的事故来自回归。\n\n因此需要监控与 TTL。"}'
 READ_SID="$(sed -n 's/.*"session":"\([^"]*\)".*/\1/p' "$TMP/body" | head -1)"

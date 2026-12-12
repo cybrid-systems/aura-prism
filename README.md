@@ -52,6 +52,8 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 
 **对话式分段输入**：从首屏「从一段对话开始」或命令面板新建对话。左侧像对话框一样一段段输入，右侧每轮只高亮新增、变更与冲突内容，并给出一句结构变化解释；已有节点 ID 不变，补充内容用 `supports`、反驳/修正用 `refutes`/`contrasts`。可点击任意一轮回看当时布局，或「撤回上一轮」恢复。
 
+**图上追问**：点击节点/连线打开追问面板。回答强制分为「原文可验证依据」与「模型外推说明」：每条依据都回查节点 src 与对应段落，伪造引文/不存在节点会被回答门禁降级；「撤回推演」复用确定性传播并展示原因链，「隐含前提」「自定义追问」在无 Key 时说明需要 Live。
+
 **内容自适应布局**：文档可声明 `(layout ...)` / `(order ...)` / `(structure ...)`；否则服务端按对照关系占比、`model`、时间线索、概念/主张比例推荐主视图，并在画布顶部说明依据。时间线按声明顺序或原文顺序排列；层级树按 `structure` 或支撑/依赖关系展开。论证图提供缩放、适应窗口与可点击缩略导航。
 
 内置 5 篇原创示例：分布式缓存一致性（技术）、深度阅读与碎片信息（随笔）、先做单体 vs 第一天就拆服务（对照 diff），以及一篇带模拟页码的中文技术论文（论文精读）。
@@ -110,6 +112,7 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 | POST | `/api/session/append` | `{id, text, mode?}` → 本轮增量 diff、解释、累计布局 |
 | POST | `/api/session/undo` | `{id}` → 撤回上一轮并恢复布局 |
 | POST | `/api/session/list` | `{}` → 内存会话列表 |
+| POST | `/api/explain` | `{doc, target, question: evidence\|withdraw\|premises\|free, text?, disabled?}` → grounded / inferred / propagation |
 | POST | `/api/propagate` | `{doc, disabled: [id...]}` → 受影响节点（collapsed / weakened） |
 | POST | `/api/diff` | `{a, b}` → 共同概念 / 一致 / 冲突 / 独有 |
 | POST | `/api/gate` | `{edsl, text}` → 门禁报告 |
@@ -130,6 +133,7 @@ prism/ingest.aura      HTML 剥离、PDF 分页文本、小节与页码元数据
 prism/chunk.aura       长文档分块编译、节点前缀与跨块概念合并
 prism/paper.aura       论文结构识别、角色归类、结果数字核对
 prism/layout.aura      内容自适应布局推荐（对照/时间线/层级/机制）
+prism/explain.aura     图上追问、回答门禁、原文依据与模型外推分离
 prism/read.aura        逐段伴读会话、增量编译、稳定 ID 与历史快照
 prism/session.aura     对话式分段输入：轮次状态、语义合并、撤回
 prism/compile.aura     双模式编译（DeepSeek / 离线）
