@@ -184,7 +184,23 @@ svg text{fill:var(--fg);font-size:11.5px;pointer-events:none}
 .node.collapsed rect{stroke:var(--bad)!important;fill:color-mix(in srgb,var(--bad) 18%,var(--surface))!important}
 .node.weakened rect{opacity:.55}
 .node.sel rect{stroke:var(--fg)!important;stroke-width:2.4}
-.graph-wrap{overflow:auto;border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:4px}
+.graph-wrap{overflow:auto;border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:4px;max-height:66vh}
+.graph-inner{width:max-content}
+.graph-tools{display:flex;align-items:center;gap:6px;margin:2px 0 8px}
+.minimap{position:sticky;bottom:8px;margin:-96px 8px 8px auto;width:148px;height:92px;background:color-mix(in srgb,var(--surface) 92%,transparent);border:1px solid var(--border);border-radius:9px;padding:4px;box-shadow:var(--shadow);cursor:crosshair;z-index:2}
+.minimap svg{width:100%;height:70px;display:block}
+.minimap span{display:block;font-size:9.5px;color:var(--muted);text-align:center;margin-top:1px}
+.rec-card{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 22%,var(--border));font-size:12.5px}
+.timeline{position:relative;margin-left:4px}
+.timeline:before{content:'';position:absolute;left:6px;top:4px;bottom:4px;width:1px;background:var(--border)}
+.tl-item{display:flex;gap:12px;padding:6px 0;cursor:pointer;position:relative}
+.tl-item:hover .tl-title{color:var(--accent)}
+.tl-dot{width:10px;height:10px;border-radius:50%;margin-top:6px;margin-left:2px;flex:0 0 10px;border:2px solid var(--surface)}
+.tl-body{min-width:0;flex:1}
+.tl-time{font-size:10.5px;color:var(--muted);letter-spacing:.03em;margin-bottom:2px}
+.tl-title{font-size:13.5px;line-height:1.5}
+.tree-node{position:relative}
+.tree-children{border-left:1px solid var(--border);margin-left:10px;padding-left:8px}
 .para-list .item{display:flex;gap:8px;align-items:baseline}
 .progress-line{height:2px;background:var(--border);border-radius:2px;overflow:hidden;margin:8px 0}
 .progress-line i{display:block;height:100%;background:var(--accent);transition:width .25s}

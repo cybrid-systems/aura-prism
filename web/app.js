@@ -41,7 +41,7 @@ const S = {
   lastDebug: null, paper: null, readSession: null, session: null,
   readSteps: {}, readStep: null, readProgress: 1, readLoading: false, readError: null, readToken: 0, readPrefetch: {},
   sessionTurns: [], sessionPending: false, sessionViewTurn: null, sessionBusy: false,
-  states: {}, diffKey: null, diffError: null, openStep: null,
+  states: {}, diffKey: null, diffError: null, openStep: null, graphScale: 1, recommendDismissed: false,
 };
 
 /* ── network ─────────────────────────────────────────────── */
@@ -182,9 +182,9 @@ async function openDoc(id, opts = {}) {
   S.compiling = null;
   const d = await ensureDoc(id);
   S.scene = opts.scene || d.scene || 'read';
-  S.view = opts.view || defaultView(S.scene);
+  S.view = opts.view || ((S.scene === 'read' && d.recommended_view) ? d.recommended_view : defaultView(S.scene));
   S.para = clamp(Number(opts.para) || 1, 1, Math.max(1, paras(d).length));
-  S.sel = null; S.highlight = null; S.disabled = new Set(); S.prop = null; S.openStep = null;
+  S.sel = null; S.highlight = null; S.disabled = new Set(); S.prop = null; S.openStep = null; S.graphScale = 1; S.recommendDismissed = false;
   S.diffResult = null; S.diffLoading = false; S.diffKey = null;
   S.lastDebug = d.mode && d.mode !== 'sample' ? { mode: d.mode, elapsed: d.elapsed, chars: (d.text || '').length, attempts: d.attempts, notes: d.notes } : null;
   S.diffError = null;
@@ -283,12 +283,18 @@ function viewReader() {
             <button class="tool-btn" data-act="view-menu" title="切换解释视图">${icon('down')}</button>
           </div>
         </div>
-        <div class="canvas-body" id="canvas">${viewCanvas(d)}</div>
+        <div class="canvas-body" id="canvas">${recommendCard(d)}${viewCanvas(d)}</div>
       </aside>
     </main>
   </div>`;
 }
 
+function recommendCard(d) {
+  if (S.scene !== 'read' || !d.recommended_view || S.recommendDismissed) return '';
+  const label = VIEWS[d.recommended_view]?.label || d.recommended_view;
+  const current = S.view === d.recommended_view;
+  return `<div class="card tight rec-card"><div><b>推荐视图：${esc(label)}</b><span class="small mut"> ${esc(d.recommend_reason || '')}</span></div><div class="row">${current ? '<span class="pill ok">已按推荐打开</span>' : `<button class="btn small" data-act="rec-use" data-view="${esc(d.recommended_view)}">切换</button>`}<button class="btn small ghost" data-act="rec-dismiss">知道了</button></div></div>`;
+}
 function availableViews() {
   const base = ['paper', 'guided', 'arguments', 'matrix', 'sandbox', 'compare', 'timeline', 'tree'];
   const preferred = { paper: ['paper', 'arguments', 'sandbox', 'timeline', 'tree'], guided: ['guided', 'arguments', 'timeline', 'tree'], compare: ['compare', 'matrix', 'arguments'], session: ['conversation', 'arguments', 'timeline', 'tree'], read: ['arguments', 'matrix', 'sandbox', 'timeline', 'tree', 'paper'] };
@@ -382,8 +388,10 @@ function viewArguments(d) {
     const path = dash ? `M${a.x + W / 2},${a.y + H} C${a.x + W / 2},${a.y + H + 56} ${b.x + W / 2},${b.y + H + 56} ${b.x + W / 2},${b.y + H}` : `M${x1},${y1} C${x1 + 36},${y1} ${x2 - 36},${y2} ${x2},${y2}`;
     svg += `<path d="${path}" fill="none" stroke="${col}" stroke-width="1.3" ${dash ? 'stroke-dasharray="5 4"' : 'marker-end="url(#ar)"'}><title>${RN[r.type] || r.type}${r.label ? ' · ' + esc(r.label) : ''}</title></path>`;
   }
+  let mini = '';
   for (const n of ns) {
     const p = pos[n.id], k = kindOf(n), st = S.states && S.states[n.id] || '', c = COLORS[k] || 'var(--muted)';
+    mini += `<rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="6" fill="${c}" opacity="0.55"/>`;
     svg += `<g class="node ${st} ${S.sel === n.id ? 'sel' : ''}" data-act="node" data-id="${esc(n.id)}" transform="translate(${p.x},${p.y})"><rect width="${W}" height="${H}" rx="9" fill="var(--surface)" stroke="${c}"/><text x="9" y="15" style="fill:${c};font-size:10.5px">${KN[k] || k}${st ? ' · ' + ({ withdrawn: '已撤回', collapsed: '失去依据', weakened: '被削弱' }[st] || '') : ''}</text>`;
     wrapText(n.title || '', 13).forEach((l, i) => { svg += `<text x="9" y="${30 + i * 13}">${esc(l)}</text>`; });
     svg += `</g>`;
@@ -395,7 +403,9 @@ function viewArguments(d) {
     <div class="legend">${Object.keys(COLORS).filter((k) => k !== 'model').map((k) => `<span><i style="background:${COLORS[k]}"></i>${KN[k]}</span>`).join('')}<span>实线支撑 · 虚线对照 · 点内容看原文</span></div>
     ${S.zoom === 0 ? overviewCard(d) : ''}
     ${prop}
-    <div class="graph-wrap">${svg}</div>
+    <div class="graph-tools"><button class="btn small" data-act="graph-zoom" data-dir="-1" title="缩小">−</button><button class="btn small" data-act="graph-fit">适应窗口</button><button class="btn small" data-act="graph-zoom" data-dir="1" title="放大">＋</button><span class="small mut">${ns.length} 个内容 · 可拖动缩略图定位</span></div>
+    <div class="graph-wrap" id="graphScroll"><div class="graph-inner" style="transform:scale(${S.graphScale});transform-origin:0 0">${svg}</div></div>
+    ${ns.length > 12 ? `<div class="minimap" data-act="graph-mini" title="点击定位"><svg viewBox="0 0 ${width} ${Math.max(120, maxH)}" preserveAspectRatio="xMidYMid meet">${mini}</svg><span>缩略导航</span></div>` : ''}
     ${sel ? nodeDetail(d, sel) : '<div class="empty">点一条内容，看它说了什么、依据在哪一段。</div>'}`;
 }
 function overviewCard(d) {
@@ -803,13 +813,34 @@ function bindSandbox() {
 /* ── timeline / tree (lightweight, refined by layout issue) ─ */
 function viewTimeline(d) {
   const ps = paras(d);
-  const ns = allNodes(d).filter((n) => n.src).sort((a, b) => ps.findIndex((p) => p.id === a.src.para) - ps.findIndex((p) => p.id === b.src.para));
-  return `<div class="card"><h3>按原文顺序</h3>${ns.slice(0, S.zoom === 0 ? 6 : 30).map((n) => `<div class="item" data-act="select-node" data-id="${esc(n.id)}" style="border-left:2px solid ${COLORS[kindOf(n)] || 'var(--border)'}"><span class="mut small">${pageLabel(n.src.para)}</span> <span class="k" style="background:${COLORS[kindOf(n)] || 'var(--muted)'}">${KN[kindOf(n)] || kindOf(n)}</span>${esc(n.title)}</div>`).join('') || '<div class="empty">没有带原文位置的节点。</div>'}</div>`;
+  const orders = d.doc.orders || [];
+  const orderMap = new Map(orders.map((o) => [o.node, o]));
+  const ns = allNodes(d).filter((n) => n.src).sort((a, b) => {
+    const oa = orderMap.get(a.id), ob = orderMap.get(b.id);
+    if (oa && ob) return oa.order - ob.order;
+    if (oa) return -1;
+    if (ob) return 1;
+    return ps.findIndex((p) => p.id === a.src.para) - ps.findIndex((p) => p.id === b.src.para);
+  });
+  const limit = S.zoom === 0 ? 6 : S.zoom === 1 ? 24 : 999;
+  const visible = ns.slice(0, limit);
+  return `<div class="card"><h3>时间线</h3>${orders.length ? '<div class="small mut" style="margin-bottom:8px">按文档声明的 (order ...) 排序</div>' : '<div class="small mut" style="margin-bottom:8px">按原文出现顺序排列</div>'}<div class="timeline">${visible.map((n, i) => { const o = orderMap.get(n.id); return `<div class="tl-item" data-act="select-node" data-id="${esc(n.id)}"><div class="tl-dot" style="background:${COLORS[kindOf(n)] || 'var(--border)'}"></div><div class="tl-body"><div class="tl-time">${o ? esc(o.label || String(o.order)) : pageLabel(n.src?.para)}</div><div class="tl-title"><span class="k" style="background:${COLORS[kindOf(n)] || 'var(--muted)'}">${KN[kindOf(n)] || kindOf(n)}</span>${esc(n.title)}</div><div class="small mut">${pageLabel(n.src?.para)} · ${esc(n.src?.quote || '')}</div></div></div>`; }).join('') || '<div class="empty">没有带原文位置的节点。</div>'}</div>${ns.length > limit ? `<div class="small mut" style="margin-top:8px">还有 ${ns.length - limit} 项，切到「细节」查看。</div>` : ''}</div>`;
 }
 function viewTree(d) {
-  const claims = d.doc.claims || [], concepts = d.doc.concepts || [];
-  const roots = claims.filter((c) => c.kind === 'thesis' || c.kind === 'conclusion');
-  return `<div class="card"><h3>层级树</h3>${roots.slice(0, S.zoom === 0 ? 2 : 6).map((r) => `<div style="margin:8px 0"><div class="item" data-act="select-node" data-id="${esc(r.id)}"><b>${esc(r.title)}</b></div><div style="margin-left:18px;border-left:1px solid var(--border);padding-left:10px">${(d.doc.relations || []).filter((x) => x.to === r.id && x.type === 'supports').map((x) => { const n = allNodes(d).find((z) => z.id === x.from); return n ? `<div class="item" data-act="select-node" data-id="${esc(n.id)}">${esc(n.title)}</div>` : ''; }).join('')}</div></div>`).join('') || '<div class="empty">没有可展开的主题。</div>'}<div class="mut small">${concepts.length} 个概念作为树的叶子。</div></div>`;
+  const all = allNodes(d);
+  const byId = new Map(all.map((n) => [n.id, n]));
+  const levels = new Map((d.doc.structures || []).map((s) => [s.node, s.level]));
+  const claims = d.doc.claims || [];
+  const roots = claims.filter((c) => c.kind === 'thesis' || c.kind === 'conclusion').slice(0, S.zoom === 0 ? 2 : 8);
+  const children = (id) => (d.doc.relations || []).filter((r) => r.to === id && (r.type === 'supports' || r.type === 'depends' || r.type === 'causes')).map((r) => byId.get(r.from)).filter(Boolean);
+  const renderNode = (n, depth) => {
+    if (!n) return '';
+    const kids = depth < (S.zoom === 0 ? 1 : 2) ? children(n.id) : [];
+    const lvl = levels.get(n.id);
+    return `<div class="tree-node" style="margin-left:${depth * 14}px"><div class="item" data-act="select-node" data-id="${esc(n.id)}"><span class="k" style="background:${COLORS[kindOf(n)] || 'var(--muted)'}">${KN[kindOf(n)] || kindOf(n)}</span>${esc(n.title)}${lvl ? ` <span class="pill">${esc(lvl)}</span>` : ''}</div>${kids.length ? `<div class="tree-children">${kids.map((k) => renderNode(k, depth + 1)).join('')}</div>` : ''}</div>`;
+  };
+  const roots2 = roots.length ? roots : all.filter((n) => (levels.get(n.id) || '') === 'root');
+  return `<div class="card"><h3>层级树</h3>${levels.size ? '<div class="small mut" style="margin-bottom:8px">按 (structure ...) 标注的层级</div>' : '<div class="small mut" style="margin-bottom:8px">由 supports / depends 关系推导</div>'}${roots2.length ? roots2.map((n) => renderNode(n, 0)).join('') : '<div class="empty">没有可展开的主题。</div>'}<div class="mut small" style="margin-top:8px">${d.doc.concepts.length} 个概念 · 点击任意节点回跳原文。</div></div>`;
 }
 
 /* ── overlays ────────────────────────────────────────────── */
@@ -1166,6 +1197,11 @@ document.addEventListener('click', async (e) => {
   else if (act === 'set-view') { S.view = el.dataset.view; S.viewMenu = false; refresh(); if (S.view === 'guided') startRead(doc()); }
   else if (act === 'set-scene') setScene(el.dataset.scene);
   else if (act === 'zoom') { S.zoom = +el.dataset.z; refresh(); }
+  else if (act === 'graph-zoom') { S.graphScale = clamp(S.graphScale + (+el.dataset.dir) * 0.15, 0.45, 1.7); refresh(); }
+  else if (act === 'graph-fit') { const wrap = $('#graphScroll'); const svg = $('#graphScroll svg'); if (wrap && svg) S.graphScale = clamp((wrap.clientWidth - 8) / (+svg.getAttribute('width') || 1), 0.4, 1.7); refresh(); }
+  else if (act === 'rec-dismiss') { S.recommendDismissed = true; refresh(); }
+  else if (act === 'rec-use') { S.view = el.dataset.view; refresh(); }
+  else if (act === 'graph-mini') { const wrap = $('#graphScroll'); if (wrap) { const r = el.getBoundingClientRect(); const x = clamp((e.clientX - r.left) / r.width, 0, 1); const y = clamp((e.clientY - r.top) / r.height, 0, 1); wrap.scrollLeft = x * (wrap.scrollWidth - wrap.clientWidth); wrap.scrollTop = y * (wrap.scrollHeight - wrap.clientHeight); } }
   else if (act === 'node' || act === 'select-node') selectNode(el.dataset.id);
   else if (act === 'paper-step') { S.openStep = S.openStep === el.dataset.id ? null : el.dataset.id; selectNode(el.dataset.id); }
   else if (act === 'toggle-node') toggleNode(el.dataset.id);

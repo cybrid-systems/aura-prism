@@ -52,6 +52,8 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 
 **对话式分段输入**：从首屏「从一段对话开始」或命令面板新建对话。左侧像对话框一样一段段输入，右侧每轮只高亮新增、变更与冲突内容，并给出一句结构变化解释；已有节点 ID 不变，补充内容用 `supports`、反驳/修正用 `refutes`/`contrasts`。可点击任意一轮回看当时布局，或「撤回上一轮」恢复。
 
+**内容自适应布局**：文档可声明 `(layout ...)` / `(order ...)` / `(structure ...)`；否则服务端按对照关系占比、`model`、时间线索、概念/主张比例推荐主视图，并在画布顶部说明依据。时间线按声明顺序或原文顺序排列；层级树按 `structure` 或支撑/依赖关系展开。论证图提供缩放、适应窗口与可点击缩略导航。
+
 内置 5 篇原创示例：分布式缓存一致性（技术）、深度阅读与碎片信息（随笔）、先做单体 vs 第一天就拆服务（对照 diff），以及一篇带模拟页码的中文技术论文（论文精读）。
 
 ## EDSL
@@ -80,6 +82,9 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 | result | `(result id "方法" "数据集" "指标" "数值" (src pN "原文"))`：数值必须逐字出现在引文里 |
 | limitation | `(limitation id "局限" (src pN "原文"))` |
 | role | `(role 节点id problem\|contribution\|method-step\|result\|limitation\|assumption)`：可选论文角色 |
+| layout | `(layout argument\|timeline\|matrix\|tree\|flow)`：推荐主视图 |
+| order | `(order 节点id 序号 "时间标记")`：时间线排序 |
+| structure | `(structure 节点id root\|branch\|leaf)`：层级树标注 |
 | relation | `(relation from to supports\|depends\|causes\|contrasts\|refutes "说明")`，`A depends B` 表示 A 依赖 B |
 | model | `(model id "名" (param 名 默认 最小 最大 "单位") ... (rule "说明" 表达式))`，表达式只允许 `+ - * / min max pow abs sqrt log exp clamp` 和参数名 |
 
@@ -96,6 +101,7 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 | POST | `/api/compile` | `{text, title?, mode: auto\|offline\|llm}` → EDSL + 门禁 + 文档 |
 | POST | `/api/upload` | `{filename, format: md\|txt\|html\|pdf-text, content?, pages?, title?, mode?}` → 编译结果 + `source` + `outline` + 带 `page` / `section` 的段落 |
 | POST | `/api/paper` | `{doc}` → 论文结构（核心命题、贡献、方法、结果、假设、局限） |
+| — | `/api/doc`、`/api/compile`、`/api/upload` | 响应附带 `recommended_view` 与 `recommend_reason`（新增字段，旧前端可忽略） |
 | POST | `/api/read/open` | `{text, pages?, title?, mode?}` → 会话 ID、段落、第 1 段解释 |
 | POST | `/api/read/step` | `{session, para, mode?}` → 当前段增量、解释、关系标签与累计画布快照 |
 | POST | `/api/read/snapshot` | `{session, para}` → 回看读到该段时的快照 |
@@ -123,6 +129,7 @@ prism/extract.aura     离线结构抽取器
 prism/ingest.aura      HTML 剥离、PDF 分页文本、小节与页码元数据
 prism/chunk.aura       长文档分块编译、节点前缀与跨块概念合并
 prism/paper.aura       论文结构识别、角色归类、结果数字核对
+prism/layout.aura      内容自适应布局推荐（对照/时间线/层级/机制）
 prism/read.aura        逐段伴读会话、增量编译、稳定 ID 与历史快照
 prism/session.aura     对话式分段输入：轮次状态、语义合并、撤回
 prism/compile.aura     双模式编译（DeepSeek / 离线）

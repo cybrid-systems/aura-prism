@@ -14,6 +14,7 @@
 (require "prism/paper" all:)
 (require "prism/read" all:)
 (require "prism/session" all:)
+(require "prism/layout" all:)
 
 (define *lib* (list))
 (define *root* "web")
@@ -135,6 +136,12 @@
                       "llm" (if (compile:llm-ready?) (compile:model) #f)
                       "live_reload" #t)))
 
+(define (add-layout r doc text paras)
+  (let ((rec (layout:recommend doc text paras)))
+    (hash-set! r "recommended_view" (hash-ref rec "view"))
+    (hash-set! r "recommend_reason" (hash-ref rec "reason"))
+    r))
+
 (define (h-samples req) (json-out 200 (hash "samples" (map library:summary *lib*))))
 
 ; std/webhook 0.3.9 只做精确路径匹配：启动时为每个样例注册 /api/doc/<id>，另有 /api/doc?id=<id>
@@ -151,6 +158,8 @@
         (json-out 200 (hash "id" id "title" (hash-ref e "title") "kind" (hash-ref e "kind") "scene" (hash-ref e "scene")
                             "edsl" (hash-ref e "edsl") "doc" (hash-ref e "doc") "gate" (hash-ref e "gate")
                             "paragraphs" (hash-ref e "paragraphs") "text" (hash-ref e "text") "mode" "sample"
+                            "recommended_view" (hash-ref (layout:recommend (hash-ref e "doc") (hash-ref e "text") (hash-ref e "paragraphs")) "view")
+                            "recommend_reason" (hash-ref (layout:recommend (hash-ref e "doc") (hash-ref e "text") (hash-ref e "paragraphs")) "reason")
                             "paper" (if (string=? (hash-ref e "scene") "paper")
                                         (paper:analyze (hash-ref e "doc") (hash-ref e "paragraphs")) #f))))))
 
@@ -176,6 +185,7 @@
                            (hash-set! r "scene" scene)
                            (if (string=? scene "paper")
                                (hash-set! r "paper" (paper:analyze (hash-ref r "doc") (ingest:public paras))))
+                           (add-layout r (hash-ref r "doc") text (ingest:public paras))
                            (json-out 200 r)))))))))))
 
 (define (upload-result text paras title mode)
@@ -202,6 +212,7 @@
     (hash-set! r "scene" scene)
     (if (string=? scene "paper")
         (hash-set! r "paper" (paper:analyze (hash-ref r "doc") (ingest:public paras)))))
+  (add-layout r (hash-ref r "doc") text paras)
   (if (not (hash-ref r "debug" #f))
       (hash-set! r "debug" (hash "mode" (hash-ref r "mode" "offline") "elapsed_ms" elapsed
                                   "chars" (string-length text) "attempts" (hash-ref r "attempts" 0)

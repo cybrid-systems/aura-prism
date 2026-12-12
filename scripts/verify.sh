@@ -99,6 +99,9 @@ expect_http '/api/health' GET '/api/health' 200 '"ok":true'
 expect_http '/api/dev/version' GET '/api/dev/version' 200 '"hash"'
 expect_http '/api/samples' GET '/api/samples' 200 'paper-attention'
 expect_http '/api/doc/<id>' GET '/api/doc/cache-consistency' 200 '"gate"'
+expect_http '布局推荐字段' GET '/api/doc/cache-consistency' 200 '"recommended_view"'
+expect_http '时间线推荐' POST '/api/compile' 200 '"recommended_view":"timeline"' \
+  '{"text":"首先，团队只做单体应用。\n\n随后流量增长，边界开始稳定。\n\n最终团队按业务边界拆出服务。\n\n因此拆分时机比拆分本身更重要。","mode":"offline"}'
 expect_http '论文样例结构' GET '/api/doc/paper-attention' 200 '"limitation"'
 expect_http '/api/paper' POST '/api/paper' 200 '"results"' '{"doc":"paper-attention"}'
 expect_http '/api/read/open' POST '/api/read/open' 200 '"explain"' \
