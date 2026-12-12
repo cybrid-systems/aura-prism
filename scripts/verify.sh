@@ -142,6 +142,13 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/e2e/smoke.mjs" ]; then
       bad '小白解析浏览器验收'
       tail -50 "$TMP/eli5.log"
     fi
+    if (cd "$ROOT" && BASE_URL="$BASE" E2E_SHOTS="$ROOT/e2e/screenshots" node e2e/final.mjs >"$TMP/final.log" 2>&1); then
+      ok '30 页闭环与刷新恢复验收'
+      grep '^FINAL E2E:' "$TMP/final.log" || true
+    else
+      bad '30 页闭环与刷新恢复验收'
+      tail -50 "$TMP/final.log"
+    fi
   else
     skip '浏览器冒烟（e2e 依赖未安装：cd e2e && npm install）'
   fi
