@@ -108,7 +108,7 @@ await step('首屏只有两栏 + 固定核心主旨卡 + 诚实离线提示', as
   const note = await page.locator('#modeNote').innerText();
   assert(offlineNote(note), '没有诚实提示当前模式：' + note);
   const text = await page.locator('.workspace').innerText();
-  for (const noise of ['论文精读', 'PDF', '导出', '工作区', '门禁', 'EDSL', '双文', '对话阅读', '假设沙盒']) {
+  for (const noise of ['论文精读', '导出', '工作区', '门禁', 'EDSL', '双文', '对话阅读', '假设沙盒']) {
     assert(!text.includes(noise), `主视线仍有：${noise}`);
   }
   await page.screenshot({ path: `${SHOT}/01-empty.png`, fullPage: true });

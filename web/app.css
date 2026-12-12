@@ -221,6 +221,50 @@ kbd{font:11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;padding:2px 5px;bord
 .advance-bar .txt b{font-weight:550;color:var(--fg)}
 .advance-bar .hist{color:var(--amber);border-color:var(--amber);background:var(--amber-soft);letter-spacing:0}
 
+/* ── PDF 章节 / 待读 / 主干 / 反事实 ───────────────────── */
+.chapter-row{
+  flex:0 0 auto;position:relative;display:flex;align-items:center;gap:10px;
+  padding:0 24px 7px;border-bottom:1px solid color-mix(in srgb,var(--border) 55%,transparent);
+  font-size:11px;color:var(--faint);
+}
+.chapter-row[hidden]{display:none}
+.chapter-current{font-size:11.5px;color:var(--muted);padding:2px 0}
+.chapter-current:hover{color:var(--fg)}
+.chapter-progress{margin-left:auto;font-size:10px;color:var(--faint)}
+.chapter-list{
+  position:absolute;left:22px;right:18px;top:calc(100% + 2px);z-index:30;max-height:300px;overflow:auto;
+  background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:5px;
+}
+.chapter-list button{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;
+  text-align:left;padding:6px 8px;border-radius:6px;font-size:11.5px;color:var(--muted);
+}
+.chapter-list button:hover{background:var(--surface2);color:var(--fg)}
+.chapter-list button.on{color:var(--accent-ink);background:var(--accent-soft)}
+.chapter-list button span{font:9.5px var(--sans);color:var(--faint)}
+.para-item .num em{display:block;font:9px/1.3 var(--sans);font-style:normal;color:var(--faint);margin-top:1px}
+.para-item.pending{opacity:.52;cursor:default}
+.para-item.pending:hover{background:transparent}
+.para-item.pending .body{color:var(--muted)}
+.pdf-more{padding:9px 4px 12px;text-align:center;font-size:11px;color:var(--faint)}
+.pdf-more.err{color:var(--red)}
+body.dropping .flow-pane{box-shadow:inset 0 0 0 2px var(--accent)}
+.btn.tiny.on{background:var(--accent-soft);color:var(--accent-ink)}
+.quote-tip.on{pointer-events:auto}
+.quote-act{
+  display:block;margin-top:7px;padding:3px 8px;border:1px solid var(--border);border-radius:6px;
+  font-size:11px;color:var(--muted);background:var(--surface2);
+}
+.quote-act:hover{color:var(--fg);border-color:var(--border-strong)}
+.qwhy{margin-top:6px;font-size:10.5px;color:var(--amber)}
+.node.prop-collapsed .node-bg{fill:var(--red-soft);stroke:var(--red);stroke-width:1.6}
+.node.prop-weakened .node-bg{fill:var(--amber-soft);stroke:var(--amber);stroke-width:1.6}
+.advance-bar .tag.prop{color:var(--red);background:var(--red-soft)}
+@media (max-width:980px){
+  .chapter-row{padding:0 12px 6px}
+  .chapter-list{left:10px;right:10px}
+}
+
 /* ── 调试抽屉 / toast ─────────────────────────────────── */
 .debug-drawer{
   position:fixed;top:0;right:0;bottom:0;width:min(430px,92vw);z-index:60;background:var(--surface);

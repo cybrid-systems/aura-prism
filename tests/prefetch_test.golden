@@ -1,0 +1,7 @@
+(prefetch 1 0)
+(ready 1)
+(hits #t #f 1)
+(meta 3 第一章 <hash[2]>)
+(same #t)
+(jump 1 1)
+(old-window-miss #f)
