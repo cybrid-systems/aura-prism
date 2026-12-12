@@ -33,7 +33,7 @@
   (api-err 400 "E_BAD_JSON" "请求体不是合法的 JSON 对象。" "检查 Content-Type: application/json 与 JSON 语法后重试。"))
 
 ; ── 严格 JSON 语法校验 ──
-; aura 0.3.9 的 json-parse 对部分非法输入会静默返回损坏对象（cybrid-systems/aura#5914）。
+; aura nightly 的 json-parse 对部分非法输入仍会静默返回损坏对象（cybrid-systems/aura#5914）。
 ; 这里先按 JSON 语法扫描一遍；合法后才交给 json-parse 取字段。
 (define (j-ws? c) (or (= c 32) (= c 9) (= c 10) (= c 13)))
 (define (j-digit? c) (and (>= c 48) (<= c 57)))
@@ -150,7 +150,7 @@
 
 (define (h-samples req) (json-out 200 (hash "samples" (map library:summary *lib*))))
 
-; std/webhook 0.3.9 只做精确路径匹配：启动时为每个样例注册 /api/doc/<id>，另有 /api/doc?id=<id>
+; std/webhook 只做精确路径匹配：启动时为每个样例注册 /api/doc/<id>，另有 /api/doc?id=<id>
 (define (doc-id-of req)
   (let ((p (hash-ref req "path" "")) (q (hash-ref req "query" "")))
     (cond ((and (string? p) (string-prefix? p "/api/doc/")) (substring p 9 (string-length p)))

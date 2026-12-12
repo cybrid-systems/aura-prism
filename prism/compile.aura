@@ -45,7 +45,7 @@
                 ((= (string-ref s k) 41) (substring s i (+ k 1)))
                 (else (loop (- k 1))))))))
 
-; aura 0.3.9：http-post url body api-key timeout 以 Bearer 鉴权发出 JSON POST，返回响应正文或 "http-post: ..." 错误串
+; aura nightly：http-post url body api-key timeout 以 Bearer 鉴权发出 JSON POST，返回响应正文或 "http-post: ..." 错误串
 (define (chat messages)
   (let* ((base (env "PRISM_LLM_BASE" "https://api.deepseek.com"))
          (body (json-encode (hash "model" (compile:model) "messages" messages "temperature" 0.2 "stream" #f)))

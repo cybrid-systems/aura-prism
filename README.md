@@ -11,11 +11,11 @@
 
 ## 启动
 
-需要 aura ≥ 0.3.9（[releases](https://github.com/cybrid-systems/aura/releases)）。
+需要 aura nightly 渠道（[安装 nightly](https://github.com/cybrid-systems/aura/blob/main/docs/install.md)；本地已安装 nightly 时 `aura --version` 会显示 `aura nightly (<sha>)`）。
 
 ```sh
 git clone https://github.com/cybrid-systems/aura-prism && cd aura-prism
-aura test                      # 4 组测试：解析 / 门禁 / 传播与 diff / 编译
+aura test                      # 全部单元测试：解析 / 门禁 / 传播 / 编译 / 上传 / 论文 / 伴读 / 对话 / 布局 / 追问 / 工作区
 aura run --grant network       # http://127.0.0.1:8787
 PORT=9000 HOST=0.0.0.0 aura run --grant network
 DEEPSEEK_API_KEY=... aura run --grant network   # Live LLM 编译；PRISM_LLM_MODEL 可换模型
@@ -32,7 +32,7 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 `{"ok":false,"error":{"code":"E_BAD_JSON","message":"…中文…","hint":"…下一步…"}}`。
 常见机器码：`E_BAD_JSON`、`E_EMPTY`、`E_TOO_LARGE`、`E_UNSUPPORTED`、`E_NOT_FOUND`、`E_GATE_FAILED`、`E_LLM_FAILED`。非法 JSON 返回结构化 400，不是 500；成功响应沿用原有字段。
 
-项目骨架由 `aura new package aura-prism` 生成。`aura-` 前缀保留给官方索引包，所以 aura 0.3.9 下以应用形态运行（见 `aura.toml`）。
+项目骨架由 `aura new package aura-prism` 生成。`aura-` 前缀保留给官方索引包，所以 nightly 下以应用形态运行（见 `aura.toml` 的 `aura = "nightly"`）。
 
 ## 阅读器
 
