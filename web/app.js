@@ -1,4 +1,6 @@
 /* Aura-Prism · 逐段读懂一篇文章：零构建前端，只做一件事。 */
+import * as pdfjsLib from '/vendor/pdfjs/pdf.min.mjs';
+pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
@@ -18,7 +20,12 @@ const S = {
   busy: false, demo: null, example: null, debug: false,
   logs: [], lastError: null, theme: localStorage.getItem('prism-theme') || 'auto',
   drag: null, moved: false, toast: null, toastTimer: null,
+  sessionId: '', window: 1, pdfDoc: null, pdfTotal: 0, pdfLoaded: 0, pdfQueue: [],
+  pdfOutline: [], pdfHeadings: new Map(), pdfOutlineDerived: false, pdfChapter: '', pdfTitle: '', pdfBusy: false, pdfError: '', chaptersOpen: false,
+  prefetchStats: null, lastStepMs: 0, mainOnly: false, propagate: null, prefetchOff: false,
+  collapseChapters: true, expandedChapters: new Set(),
 };
+window.__prism = { S, pdfjsLib };
 
 /* ── 网络与日志 ─────────────────────────────────────────── */
 async function api(path, body) {
@@ -74,10 +81,12 @@ function shell() {
     </header>
     <main class="workspace">
       <section class="flow-pane" aria-label="文章流">
-        <div class="pane-head"><b>文章</b><span>逐段贴入</span><span class="grow"></span><span id="flowCount">0 段</span></div>
+        <div class="pane-head"><b>文章</b><span id="flowMode">逐段贴入</span><span class="grow"></span><span id="flowCount">0 段</span></div>
+        <div class="chapter-row" id="chapterRow" hidden></div>
         <div class="flow-scroll" id="flowScroll"></div>
         <div class="composer">
           <div class="composer-box">
+            <input type="file" id="pdfInput" accept="application/pdf,.pdf" hidden>
             <textarea id="composerInput" rows="2" placeholder="贴入下一段原文……"></textarea>
             <div class="composer-row">
               <button class="btn primary" id="appendBtn" data-act="append">加入理解</button>
@@ -86,13 +95,15 @@ function shell() {
               <span class="kbd-hint"><kbd>⌘</kbd><kbd>↵</kbd></span>
             </div>
           </div>
-          <div class="flow-foot-hint"><button class="btn tiny" id="exampleBtn" data-act="example">试用示例 · 8 段长随笔</button></div>
+          <div class="flow-foot-hint"><button class="btn tiny" id="exampleBtn" data-act="example">试用示例 · 8 段长随笔</button><button class="btn tiny" id="pdfBtn" data-act="pdf">拖入 PDF</button></div>
         </div>
       </section>
       <section class="graph-pane" aria-label="理解图">
         <div class="graph-toolbar">
           <span class="label">阅读图</span><span class="count" id="graphCount"></span>
           <div class="graph-tools">
+            <button class="btn tiny" id="foldBtn" data-act="fold" hidden>折叠早期章</button>
+            <button class="btn tiny" id="trunkBtn" data-act="trunk" hidden>只看主干</button>
             <button class="btn tiny" data-act="fit">居中适配</button>
             <span class="zoom-label" id="zoomLabel">100%</span>
           </div>
@@ -148,33 +159,294 @@ function renderFlow() {
   const box = $('#flowScroll');
   if (!box) return;
   const ps = currentState().paragraphs || [];
+  const queue = S.pdfQueue || [];
   const node = S.selected ? nodeById(S.selected) : null;
   const qPara = node && node.src ? node.src.para : null;
   const quote = node && node.src ? node.src.quote : '';
-  $('#flowCount').textContent = `${ps.length} 段`;
-  if (!ps.length) {
-    box.innerHTML = `<div class="flow-empty"><b>从一段开始。</b>把文章的第一段贴在下面。理解图只保留这一段真正的骨架：核心主张、类比、例证与转折，不抄整句原文。</div>`;
+  const count = $('#flowCount');
+  if (count) count.textContent = `${ps.length} 段${queue.length ? ` · ${queue.length} 待读` : ''}`;
+  if (!ps.length && !queue.length) {
+    if (S.pdfError) {
+      box.innerHTML = `<div class="flow-empty"><b>${esc(S.pdfError)}</b><p>换一份带文字层的 PDF，或直接把文字粘贴到下面。</p></div>`;
+    } else if (S.pdfBusy) {
+      box.innerHTML = `<div class="flow-empty"><b>正在提取 PDF…</b><p>先读前 2–3 页；读到接近末尾时会自动加载后续页。</p></div>`;
+    } else if (S.pdfDoc) {
+      box.innerHTML = `<div class="flow-empty"><b>正在等待这段文字。</b><p>继续往下读，会自动加载后续页。</p></div>`;
+    } else {
+      box.innerHTML = `<div class="flow-empty"><b>从一段开始。</b>把文章的第一段贴在下面，或把 PDF 拖进窗口。理解图只保留这一段真正的骨架：核心主张、类比、例证与转折，不抄整句原文。</div>`;
+    }
   } else {
-    box.innerHTML = ps.map((p, i) => {
+    const read = ps.map((p, i) => {
       const n = i + 1;
       const cls = ['para-item'];
       if (S.focusPara === n) cls.push('focus');
       if (S.viewing != null && n > S.viewing) cls.push('future');
       if (S.viewing == null && n === S.round) cls.push('live');
       const isQuote = qPara === p.id;
+      const page = p.page ? `<em>p.${p.page}</em>` : '';
       return `<button class="${cls.join(' ')}" data-act="para" data-round="${n}">
-        <span class="num">#${n}</span>
+        <span class="num">#${n}${page}</span>
         <span class="body">${isQuote ? paraHTML(p.text || '', quote) : esc(p.text || '')}</span>
       </button>`;
     }).join('');
+    const pending = queue.map((q, i) => {
+      const n = ps.length + i + 1;
+      return `<div class="para-item pending" aria-label="待读第 ${n} 段">
+        <span class="num">#${n}<em>p.${q.page}</em></span>
+        <span class="body">${esc(q.text || '')}</span>
+      </div>`;
+    }).join('');
+    const more = S.pdfDoc && S.pdfLoaded < S.pdfTotal
+      ? `<div class="pdf-more">还有 ${S.pdfTotal - S.pdfLoaded} 页，继续往下读时自动加载</div>` : '';
+    const err = S.pdfError ? `<div class="pdf-more err">${esc(S.pdfError)}</div>` : '';
+    box.innerHTML = read + pending + more + err;
   }
+  renderChapterRow();
   if (S.scrollPara) {
     S.scrollPara = false;
     const el = box.querySelector('.para-item.focus');
     if (el) requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'center' }));
   }
 }
-
+/* ── PDF：浏览器端惰性分页 + 章节/页码 ─────────────────── */
+function newSessionId() { return 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7); }
+function cleanPdfText(s) {
+  let t = String(s || '').normalize('NFKC').replace(/\s+/g, ' ').replace(/-\s+/g, '').trim();
+  for (let i = 0; i < 4; i++) t = t.replace(/([\u3400-\u9fff])\s+([\u3400-\u9fff])/g, '$1$2');
+  t = t.replace(/([\u3400-\u9fff])\s*,\s*/g, '$1，')
+       .replace(/([\u3400-\u9fff])\s*;\s*/g, '$1；')
+       .replace(/([\u3400-\u9fff])\s*:\s*/g, '$1：')
+       .replace(/([\u3400-\u9fff])\s*\?/g, '$1？')
+       .replace(/([\u3400-\u9fff])\s*!/g, '$1！');
+  return t;
+}
+function pdfHeading(line) {
+  if (!line || line.length > 38 || /[。！？；]$/.test(line)) return false;
+  if (/^(第[一二三四五六七八九十百\d]+[章节部分]|[0-9]+(\.[0-9]+)+[ 、.]|[0-9]+[ 、.]|摘要|Abstract|引言|绪论|方法|实验|结论|讨论|参考文献|相关工作|背景|系统设计|实现|评估|附录)/i.test(line)) return true;
+  return line.length <= 16 && !/[，,、：:]/.test(line);
+}
+function pdfPageParagraphs(items, pageNo, pageHeight) {
+  const map = new Map();
+  for (const it of items || []) {
+    const str = String(it.str || '').replace(/\u00a0/g, ' ').trim();
+    if (!str) continue;
+    const y = Math.round(((it.transform && it.transform[5]) || 0) / 2) * 2;
+    if (!map.has(y)) map.set(y, []);
+    map.get(y).push({ x: (it.transform && it.transform[4]) || 0, s: str });
+  }
+  const lines = [...map.keys()].sort((a, b) => b - a).map((y) => ({
+    y,
+    line: map.get(y).sort((a, b) => a.x - b.x).map((p) => p.s).join('').normalize('NFKC').replace(/\s+/g, ' ').trim(),
+  })).filter((x) => x.line);
+  const out = [];
+  let buf = [];
+  let chapter = S.pdfChapter || '';
+  const flush = () => {
+    const text = cleanPdfText(buf.join(''));
+    if (text.length >= 20) out.push({ text, page: pageNo, chapter });
+    buf = [];
+  };
+  for (const { y, line } of lines) {
+    if (/^(第?\s*\d+\s*页|\-\s*\d+\s*\-|\d+\s*\/\s*\d+|第\s*\d+\s*页.*)$/.test(line)) continue;
+    const topBottom = y < 52 || y > pageHeight - 52;
+    if (topBottom && line.length < 50 && !pdfHeading(line)) continue;
+    if (pdfHeading(line)) {
+      flush();
+      if (/^第[一二三四五六七八九十百\d]+章/.test(line)) {
+        chapter = line;
+        S.pdfChapter = line;
+        S.pdfHeadings.set(line, pageNo);
+      } else if (!S.pdfChapter) {
+        chapter = line;
+        S.pdfHeadings.set(line, pageNo);
+      }
+      continue;
+    }
+    buf.push(line);
+    const len = buf.join('').length;
+    if ((/[。！？；]$/.test(line) && len >= 60) || len >= 220) flush();
+  }
+  flush();
+  return out;
+}
+async function resolveOutline(items, doc) {
+  const out = [];
+  for (const it of items || []) {
+    let page = 0;
+    try {
+      let dest = it.dest;
+      if (typeof dest === 'string') dest = await doc.getDestination(dest);
+      if (Array.isArray(dest) && dest[0]) page = (await doc.getPageIndex(dest[0])) + 1;
+    } catch {}
+    const children = await resolveOutline(it.items || [], doc);
+    if (page > 0) out.push({ title: it.title || `第 ${page} 页`, page, children });
+  }
+  return out;
+}
+function outlineFlat(items, depth = 0, out = []) {
+  for (const it of items || []) {
+    out.push({ title: it.title, page: it.page, depth });
+    outlineFlat(it.children, depth + 1, out);
+  }
+  return out;
+}
+function refreshPdfOutline() {
+  if (!S.pdfOutlineDerived) return;
+  S.pdfOutline = [...S.pdfHeadings.entries()].map(([title, page]) => ({ title, page, children: [] }));
+}
+async function loadPdfPages(until) {
+  if (!S.pdfDoc || S.pdfBusy) return;
+  S.pdfBusy = true;
+  const target = Math.min(S.pdfTotal, Math.max(S.pdfLoaded + 1, until));
+  try {
+    while (S.pdfLoaded < target) {
+      const pageNo = S.pdfLoaded + 1;
+      const page = await S.pdfDoc.getPage(pageNo);
+      const viewport = page.getViewport({ scale: 1 });
+      const tc = await page.getTextContent();
+      const ps = pdfPageParagraphs(tc.items, pageNo, viewport.height);
+      if (ps.length) S.pdfQueue.push(...ps);
+      S.pdfLoaded = pageNo;
+      renderFlow();
+      renderChapterRow();
+    }
+    if (S.pdfLoaded >= Math.min(3, S.pdfTotal) && !S.pdfQueue.length && !S.pdfError && S.pdfLoaded < S.pdfTotal) {
+      S.pdfError = '';
+    }
+  } catch (e) {
+    S.pdfError = '读取 PDF 失败：' + (e && e.message ? e.message : e);
+  } finally {
+    S.pdfBusy = false;
+    refreshPdfOutline();
+    renderFlow();
+    renderChapterRow();
+  }
+}
+async function ingestPdf(file) {
+  if (!file) return;
+  S.pdfBusy = false;
+  S.pdfError = '';
+  S.pdfQueue = [];
+  S.pdfLoaded = 0;
+  S.pdfTotal = 0;
+  S.pdfDoc = null;
+  S.pdfOutline = [];
+  S.pdfHeadings = new Map();
+  S.pdfChapter = '';
+  S.pdfTitle = file.name || 'PDF';
+  S.chaptersOpen = false;
+  S.paragraphs = [];
+  S.round = 0;
+  S.viewing = null;
+  S.selected = null;
+  S.focusPara = 0;
+  S.sessionId = newSessionId();
+  S.window += 1;
+  S.states = new Map([[0, { ...EMPTY_STATE(), title: S.pdfTitle }]]);
+  S.title = S.pdfTitle;
+  setToast('正在打开 PDF…');
+  render();
+  try {
+    const buf = await file.arrayBuffer();
+    const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
+    S.pdfDoc = doc;
+    S.pdfTotal = doc.numPages;
+    try {
+      const meta = await doc.getMetadata();
+      const t = meta && meta.info && meta.info.Title;
+      if (t && String(t).trim()) { S.pdfTitle = String(t).trim(); S.title = S.pdfTitle; }
+    } catch {}
+    let outline = [];
+    try { outline = await doc.getOutline(); } catch {}
+    S.pdfOutline = outline ? await resolveOutline(outline, doc) : [];
+    S.pdfOutlineDerived = !S.pdfOutline.length;
+    await loadPdfPages(Math.min(3, S.pdfTotal));
+    refreshPdfOutline();
+    if (!S.pdfQueue.length && S.pdfLoaded < S.pdfTotal) await loadPdfPages(Math.min(6, S.pdfTotal));
+    if (!S.pdfQueue.length) S.pdfError = '这份 PDF 没有可提取的文字，可能是扫描件。';
+    setToast(`已打开 ${S.pdfTotal} 页 PDF`);
+    const ci = $('#composerInput'); if (ci) ci.focus();
+  } catch (e) {
+    S.pdfError = '打开 PDF 失败：' + (e && e.message ? e.message : e);
+  } finally {
+    S.pdfBusy = false;
+    render();
+  }
+}
+async function jumpPdf(page) {
+  if (!S.pdfDoc) return;
+  S.window += 1;
+  S.chaptersOpen = false;
+  await loadPdfPages(Math.min(S.pdfTotal, page + 2));
+  const idx = S.pdfQueue.findIndex((p) => p.page >= page);
+  if (idx >= 0) {
+    S.pdfQueue = S.pdfQueue.slice(idx);
+    S.focusPara = S.round + 1;
+    S.scrollPara = false;
+    setToast(`已跳到第 ${page} 页`);
+  } else {
+    setToast(`第 ${page} 页没有可提取的文字。`);
+  }
+  renderFlow();
+  renderChapterRow();
+  schedulePrefetch();
+}
+function ensurePdfAhead() {
+  if (S.pdfDoc && !S.pdfBusy && S.pdfLoaded < S.pdfTotal && S.pdfQueue.length < 3) {
+    loadPdfPages(Math.min(S.pdfTotal, S.pdfLoaded + 3));
+  }
+}
+async function appendPdfNext() {
+  if (!S.pdfQueue.length) return false;
+  const item = S.pdfQueue.shift();
+  renderFlow();
+  const ok = await appendText(item.text, { page: item.page, chapter: item.chapter, clearInput: false });
+  if (!ok) S.pdfQueue.unshift(item);
+  else ensurePdfAhead();
+  renderFlow();
+  renderChapterRow();
+  return ok;
+}
+async function advance() {
+  if (S.busy) return;
+  const input = $('#composerInput');
+  if (input && input.value.trim()) return appendText(input.value);
+  if (S.pdfQueue.length) return appendPdfNext();
+  if (S.pdfDoc && S.pdfLoaded < S.pdfTotal) {
+    await loadPdfPages(Math.min(S.pdfTotal, S.pdfLoaded + 3));
+    if (S.pdfQueue.length) return appendPdfNext();
+  }
+  if (S.viewing != null) stepRound(1);
+}
+function schedulePrefetch() {
+  if (!S.sessionId || S.prefetchOff) return;
+  const cur = currentState();
+  const items = S.pdfQueue.slice(0, 2).map((q, i) => ({
+    text: q.text, n: S.round + 1 + i,
+    prev_main_id: i === 0 ? (cur.main_id || '') : '',
+    prev_main_title: i === 0 ? (cur.main_title || '') : '',
+    summary: cur.summary || '',
+  }));
+  if (!items.length) return;
+  api('/api/focus/prefetch', { session: S.sessionId, window: S.window, mode: 'auto', items })
+    .then((r) => { S.prefetchStats = r.prefetch || null; if (S.debug) renderDebug(); })
+    .catch(() => {});
+}
+function renderChapterRow() {
+  const row = $('#chapterRow');
+  const mode = $('#flowMode');
+  if (mode) mode.textContent = S.pdfDoc ? 'PDF 逐段读' : '逐段贴入';
+  if (!row) return;
+  if (!S.pdfDoc || !S.pdfOutline.length) { row.hidden = true; row.innerHTML = ''; return; }
+  row.hidden = false;
+  const flat = outlineFlat(S.pdfOutline);
+  const cur = flat.find((c) => c.title === S.pdfChapter) || flat[0];
+  const nice = (t) => /^第[一二三四五六七八九十百\d]+章/.test(t) ? t.replace(/^(第[一二三四五六七八九十百\d]+章)\s*/, '$1 ') : t;
+  const idx = Math.max(0, flat.indexOf(cur));
+  row.innerHTML = `<button class="chapter-current" data-act="chapters">${esc(nice(cur.title))} ▾</button>
+    <span class="chapter-progress">已读 ${S.round} 段 · 已加载 ${S.pdfLoaded}/${S.pdfTotal} 页</span>
+    ${S.chaptersOpen ? `<div class="chapter-list">${flat.map((c) => `<button class="${c.title === cur.title ? 'on' : ''}" data-act="chapter" data-page="${c.page}" style="padding-left:${14 + c.depth * 12}px">${esc(nice(c.title))}<span>p.${c.page}</span></button>`).join('')}</div>` : ''}`;
+}
 /* ── 右栏：图布局与绘制 ─────────────────────────────────── */
 const GEO = { PADX: 26, PADY: 22, SPINE_X: 70, CARD_X: 112, CARD_W: 476, SUP_W: 224, SUP_GAP: 52, ROW_GAP: 26 };
 const ROLE_LABEL = {
@@ -202,7 +474,32 @@ function wrapChars(text, max) {
 function roleLabel(n) { return ROLE_LABEL[n.role] || '推进'; }
 function relLabelOf(n) {
   const map = { turn: '但转折在于', conclusion: '因此推出', analogy: '换成类比', evidence: '举例说明', premise: '前提是', question: '提出问题', develop: '接着推进' };
+  map.chapter = '折叠推进';
   return map[n.role] || '接着推进';
+}
+function collapseChapters(nodes) {
+  const withCh = nodes.filter((n) => n.src && n.src.chapter);
+  const chapters = [...new Set(withCh.map((n) => n.src.chapter))];
+  if (chapters.length < 3) return nodes;
+  const current = (nodes[nodes.length - 1].src && nodes[nodes.length - 1].src.chapter) || chapters[chapters.length - 1];
+  const seen = new Set();
+  const out = [];
+  for (const n of nodes) {
+    const ch = n.src && n.src.chapter;
+    if (!ch) { out.push(n); continue; }
+    if (ch === current || S.expandedChapters.has(ch)) { out.push(n); continue; }
+    if (seen.has(ch)) continue;
+    seen.add(ch);
+    const group = nodes.filter((x) => x.src && x.src.chapter === ch);
+    const prim = group.filter((x) => x.primary);
+    const lastP = prim[prim.length - 1] || group[group.length - 1];
+    out.push({
+      id: `ch-${out.length}`, title: lastP.title, primary: true, mother: true, role: 'chapter',
+      chapter: ch, count: group.length, round: group[0].round, from: group[0].round,
+      to: group[group.length - 1].round, src: { page: (group[0].src && group[0].src.page) || 0, chapter: ch },
+    });
+  }
+  return out;
 }
 function layoutGraph(st) {
   const nodes = st.nodes || [];
@@ -253,20 +550,32 @@ function nodeGroup(n, box, primary) {
   const fresh = new Set((viewState().added_ids || []).map(String)).has(String(n.id)) ? 'is-new' : '';
   const sel = S.selected === n.id ? 'is-sel' : '';
   const quote = n.src ? n.src.quote || '' : '';
+  const page = n.src && n.src.page ? `p.${n.src.page} · ` : '';
+  const aff = S.propagate && (S.propagate.affected || []).find((a) => a.id === n.id);
+  const pcls = aff ? `prop-${aff.state}` : '';
   const titleLines = lines.map((l, i) => `<tspan x="${primary ? 20 : 14}" dy="${i ? (primary ? 22 : 18) : 0}">${esc(l)}</tspan>`).join('');
-  if (primary) {
-    return `<g class="node spine-node role-${esc(n.role || 'develop')} ${sel} ${fresh}" data-node-id="${esc(n.id)}" transform="translate(${box.x},${box.y})">
+  if (n.mother) {
+    return `<g class="node spine-node mother-node ${sel} ${fresh}" data-node-id="${esc(n.id)}" data-chapter="${esc(n.chapter)}" transform="translate(${box.x},${box.y})">
       <rect class="node-bg" width="${box.w}" height="${box.h}" rx="11"/>
       <rect class="node-side" x="0" y="0" width="3.5" height="${box.h}" rx="1.7"/>
-      <text class="node-kicker" x="20" y="19">第 ${n.round} 段 · ${esc(roleLabel(n))}</text>
+      <text class="node-kicker" x="20" y="19">第 ${n.from}–${n.to} 段 · 已折叠 ${n.count} 个节点 · 点击展开</text>
+      <text class="node-title" x="20" y="38">${titleLines}</text>
+      <title>${esc(n.chapter)} · ${esc(n.title)}</title>
+    </g>`;
+  }
+  if (primary) {
+    return `<g class="node spine-node role-${esc(n.role || 'develop')} ${sel} ${fresh} ${pcls}" data-node-id="${esc(n.id)}" transform="translate(${box.x},${box.y})">
+      <rect class="node-bg" width="${box.w}" height="${box.h}" rx="11"/>
+      <rect class="node-side" x="0" y="0" width="3.5" height="${box.h}" rx="1.7"/>
+      <text class="node-kicker" x="20" y="19">第 ${n.round} 段 · ${page}${esc(roleLabel(n))}</text>
       <text class="node-title" x="20" y="38">${titleLines}</text>
       ${fresh ? `<circle class="new-dot" cx="${box.w - 13}" cy="13" r="2.8"/>` : ''}
       <title>${esc(n.title)}${quote ? '\n「' + esc(quote) + '」' : ''}</title>
     </g>`;
   }
-  return `<g class="node support-node role-${esc(n.role || 'develop')} ${sel} ${fresh}" data-node-id="${esc(n.id)}" transform="translate(${box.x},${box.y})">
+  return `<g class="node support-node role-${esc(n.role || 'develop')} ${sel} ${fresh} ${pcls}" data-node-id="${esc(n.id)}" transform="translate(${box.x},${box.y})">
     <rect class="node-bg" width="${box.w}" height="${box.h}" rx="9"/>
-    <text class="node-kicker" x="14" y="16">${esc(roleLabel(n))}</text>
+    <text class="node-kicker" x="14" y="16">${page}${esc(roleLabel(n))}</text>
     <text class="node-title" x="14" y="32">${titleLines}</text>
     ${fresh ? `<circle class="new-dot" cx="${box.w - 11}" cy="10" r="2.4"/>` : ''}
     <title>${esc(n.title)}${quote ? '\n「' + esc(quote) + '」' : ''}</title>
@@ -276,8 +585,18 @@ function renderGraph() {
   const st = viewState();
   const stage = $('#graphStage');
   const empty = $('#graphEmpty');
-  const nodes = st.nodes || [];
-  const rels = st.relations || [];
+  let nodes = st.nodes || [];
+  let rels = st.relations || [];
+  if (S.mainOnly) {
+    nodes = nodes.filter((n) => n.primary);
+    const ids = new Set(nodes.map((n) => n.id));
+    rels = rels.filter((r) => ids.has(r.from) && ids.has(r.to));
+  }
+  if (S.collapseChapters) {
+    nodes = collapseChapters(nodes);
+    const ids = new Set(nodes.map((n) => n.id));
+    rels = rels.filter((r) => ids.has(r.from) && ids.has(r.to));
+  }
   const newRels = new Set((st.added_relations || []).map((r) => `${r.from}>${r.to}`));
   const primaries = nodes.filter((n) => n.primary).length || 0;
   $('#graphCount').textContent = nodes.length ? `${primaries} 条主结论 · ${nodes.length} 个节点` : '';
@@ -291,7 +610,7 @@ function renderGraph() {
   }
   empty.style.display = 'none';
   if (S.selected && !nodes.some((n) => n.id === S.selected)) S.selected = null;
-  S.layout = layoutGraph(st);
+  S.layout = layoutGraph({ ...st, nodes, relations: rels });
   const { positions, rows, width, height } = S.layout;
   const parts = [markerDefs()];
   const relBetween = (from, to) => rels.find((r) => String(r.from) === String(from) && String(r.to) === String(to));
@@ -381,7 +700,13 @@ function positionQuote() {
   const p = S.layout.positions.get(node.id);
   if (!p) { hideQuote(); return; }
   const n = paraRound(node.src.para);
-  tip.innerHTML = `<div class="qmeta">原文 · 第 ${n} 段</div>${esc(node.src.quote || '')}`;
+  const pg = node.src.page ? `p.${node.src.page} · ` : '';
+  const ch = node.src.chapter ? ` · ${esc(node.src.chapter)}` : '';
+  const aff = S.propagate && (S.propagate.affected || []).find((a) => a.id === node.id);
+  const chain = aff && aff.because && aff.because.length
+    ? `<div class="qwhy">因为：${aff.because.map((id) => esc((nodeById(id) || {}).title || id)).join('、')}</div>` : '';
+  const canProp = node.kind === 'assumption' || /premise|assumption/.test(node.role || '');
+  tip.innerHTML = `<div class="qmeta">${pg}原文 · 第 ${n} 段${ch}</div>${esc(node.src.quote || '')}${chain}${canProp ? `<button class="quote-act" data-act="propagate" data-node="${esc(node.id)}">若此前提不成立</button>` : ''}`;
   tip.classList.add('on');
   const x = S.pos.x + (p.x + p.w) * S.pos.scale + 10;
   const y = S.pos.y + (p.y + p.h / 2) * S.pos.scale;
@@ -399,6 +724,11 @@ function renderAdvance() {
     bar.innerHTML = `<span class="txt">贴入第一段，理解图会从这里开始生长。</span>`;
     return;
   }
+  if (S.propagate) {
+    const c = S.propagate.collapsed || 0, w = S.propagate.weakened || 0;
+    bar.innerHTML = `<span class="tag prop">若此不成立</span><span class="txt">${c} 个推论崩塌、${w} 个被削弱；红色/黄色节点是受影响的后续推论。Esc 退出。</span>`;
+    return;
+  }
   const hist = S.viewing != null;
   let label = st.relation_label || '';
   let text = st.explain || '这一段已并入理解图。';
@@ -413,12 +743,30 @@ function renderAdvance() {
 function renderControls() {
   const append = $('#appendBtn'), undo = $('#undoBtn'), reset = $('#resetBtn'), ex = $('#exampleBtn');
   if (!append) return;
+  const input = $('#composerInput');
+  const typed = !!(input && input.value.trim());
+  const canNext = !typed && (S.pdfQueue.length > 0 || (S.pdfDoc && S.pdfLoaded < S.pdfTotal));
   append.disabled = S.busy || !!S.demo;
-  append.textContent = S.busy && !S.demo ? '正在理解…' : '加入理解';
+  append.textContent = S.busy && !S.demo ? '正在理解…' : canNext ? '继续读下一段' : '加入理解';
   undo.disabled = S.busy || !!S.demo || S.round === 0;
-  reset.disabled = S.busy || !!S.demo || S.round === 0;
+  reset.disabled = S.busy || !!S.demo || (S.round === 0 && !S.pdfDoc);
   ex.disabled = S.busy || !!S.demo;
   ex.textContent = S.demo ? `演示中 ${S.demo.i} / ${S.demo.total}…` : '试用示例 · 8 段长随笔';
+  const pdfBtn = $('#pdfBtn');
+  if (pdfBtn) { pdfBtn.disabled = S.busy || !!S.demo || S.pdfBusy; pdfBtn.textContent = S.pdfBusy ? '正在读取 PDF…' : '拖入 PDF'; }
+  const trunk = $('#trunkBtn');
+  const fold = $('#foldBtn');
+  const st = currentState();
+  const chapters = new Set((st.nodes || []).map((n) => (n.src && n.src.chapter) || '').filter(Boolean)).size;
+  if (trunk) {
+    trunk.hidden = !((st.round || 0) >= 6 || chapters >= 3);
+    trunk.textContent = S.mainOnly ? '看完整图' : '只看主干';
+    trunk.classList.toggle('on', S.mainOnly);
+  }
+  if (fold) {
+    fold.hidden = chapters < 3;
+    fold.textContent = S.expandedChapters.size ? '重新折叠' : '折叠早期章';
+  }
 }
 function renderDebug() {
   const b = $('#debugBody');
@@ -428,11 +776,15 @@ function renderDebug() {
   b.innerHTML = `
     <h3>构建</h3>
     <div>stateless step · paragraphs: ${S.paragraphs.length}<br>round: ${S.round} · viewing: ${S.viewing == null ? 'live' : S.viewing}<br>nodes: ${(st.nodes || []).length} · relations: ${(st.relations || []).length} · mode: ${esc(st.mode || '—')}<br>core: ${esc(st.core_title || '—')}<br>question: ${esc(st.core_question || '—')}${st.note ? '<br>note: ' + esc(st.note) : ''}</div>
+    <h3>PDF / 预取</h3>
+    <div>pdf: ${S.pdfDoc ? `${S.pdfLoaded}/${S.pdfTotal} 页 · 队列 ${S.pdfQueue.length}` : '无'}<br>prefetch: ${S.prefetchStats ? `hit ${S.prefetchStats.hits || 0} · miss ${S.prefetchStats.misses || 0} · drop ${S.prefetchStats.dropped || 0} · pending ${S.prefetchStats.pending || 0} · limit ${S.prefetchStats.limit ?? '—'}` : '—'}<br>last step: ${S.lastStepMs}ms${S.prefetchStats ? ' · 本段命中 ' + (st.prefetch_hit ? '是' : '否') : ''}</div>
     <h3>最近请求</h3><div>${logs}</div>
     <h3>本段 EDSL</h3><pre>${esc(st.edsl || '（尚无）')}</pre>`;
 }
 function render() {
   document.documentElement.dataset.theme = S.theme === 'auto' ? '' : S.theme;
+  const dt = $('#docTitle');
+  if (dt) dt.textContent = S.title || '逐段读懂一篇文章';
   renderFlow();
   renderGraph();
   renderCore();
@@ -450,11 +802,15 @@ async function appendText(text, opts = {}) {
   try {
     const prev = currentState();
     const n = S.round + 1;
+    const t0 = performance.now();
     const r = await api('/api/focus/step', {
       text: value, n, prev_main_id: prev.main_id || '', prev_main_title: prev.main_title || '',
       clusters: prev.clusters || [], summary: prev.summary || '', mode: 'auto',
+      session: S.sessionId, window: S.window, page: opts.page || 0, chapter: opts.chapter || '',
     });
-    const paragraph = r.paragraph || { id: `p${n}`, n, text: value.replace(/\s+/g, ' ').trim() };
+    S.lastStepMs = Math.round(performance.now() - t0);
+    S.prefetchStats = r.prefetch || S.prefetchStats;
+    const paragraph = r.paragraph || { id: `p${n}`, n, text: value.replace(/\s+/g, ' ').trim(), page: opts.page || 0, chapter: opts.chapter || '' };
     const paragraphs = [...(prev.paragraphs || []), paragraph];
     const nodes = [...(prev.nodes || []), ...(r.added_nodes || [])];
     const relations = [...(prev.relations || []), ...(r.added_relations || [])];
@@ -465,6 +821,7 @@ async function appendText(text, opts = {}) {
       prev_title: r.prev_title || '', core_title: r.core_title || prev.core_title || '', main_id: r.main_id || '',
       main_title: r.main_title || '', core_question: r.core_question || prev.core_question || '',
       summary: r.summary || prev.summary || '', note: r.note || prev.note || '',
+      prefetch_hit: !!r.prefetch_hit,
       gate: r.gate || prev.gate, mode: r.mode || prev.mode, edsl: r.edsl || prev.edsl || '',
     };
     S.paragraphs = paragraphs.map((p) => p.text);
@@ -475,10 +832,12 @@ async function appendText(text, opts = {}) {
     S.selected = null;
     S.scrollPara = true;
     S.lastError = null;
+    S.propagate = null;
     if (opts.clearInput !== false) { const i = $('#composerInput'); if (i) { i.value = ''; i.style.height = ''; } }
     setBusy(false);
     S.fitPending = S.autoFit;
     render();
+    schedulePrefetch();
     return true;
   } catch (e) {
     S.lastError = e;
@@ -492,12 +851,16 @@ async function appendText(text, opts = {}) {
 async function undo() {
   if (S.busy || !S.round) return;
   const k = S.round - 1;
+  const last = (currentState().paragraphs || [])[S.round - 1];
+  if (last && last.page) S.pdfQueue.unshift({ text: last.text, page: last.page, chapter: last.chapter || '' });
   S.paragraphs = S.paragraphs.slice(0, -1);
   S.round = k;
   S.states.set(k, S.states.get(k) || EMPTY_STATE());
   S.viewing = null;
   S.focusPara = k;
   S.selected = null;
+  S.propagate = null;
+  S.window += 1;
   S.scrollPara = true;
   S.fitPending = S.autoFit;
   render();
@@ -512,6 +875,12 @@ function reset() {
   S.viewing = null;
   S.focusPara = 0;
   S.selected = null;
+  S.propagate = null;
+  S.pdfDoc = null; S.pdfTotal = 0; S.pdfLoaded = 0; S.pdfQueue = []; S.pdfOutline = []; S.pdfHeadings = new Map(); S.pdfOutlineDerived = false;
+  S.pdfChapter = ''; S.pdfError = ''; S.chaptersOpen = false;
+  S.sessionId = newSessionId();
+  S.window += 1;
+  S.prefetchStats = null;
   S.fitPending = true;
   const i = $('#composerInput'); if (i) { i.value = ''; i.style.height = ''; i.focus(); }
   render();
@@ -530,6 +899,11 @@ async function startExample() {
   S.states = new Map([[0, { ...EMPTY_STATE(), title: S.title }]]);
   S.viewing = null;
   S.selected = null;
+  S.propagate = null;
+  S.pdfDoc = null; S.pdfTotal = 0; S.pdfLoaded = 0; S.pdfQueue = []; S.pdfOutline = []; S.pdfHeadings = new Map(); S.pdfOutlineDerived = false;
+  S.pdfChapter = ''; S.pdfError = ''; S.chaptersOpen = false;
+  S.sessionId = newSessionId();
+  S.window += 1;
   S.focusPara = 0;
   S.demo = { i: 0, total: ps.length };
   S.autoFit = true;
@@ -553,6 +927,7 @@ async function startExample() {
 function viewRound(k) {
   k = clamp(Number(k) || 0, 0, S.round);
   S.viewing = k >= S.round ? null : k;
+  S.propagate = null;
   S.focusPara = k;
   S.selected = null;
   S.scrollPara = false;
@@ -585,13 +960,24 @@ function selectNode(id) {
   render();
   requestAnimationFrame(positionQuote);
 }
+async function propagateNode(id) {
+  const n = nodeById(id);
+  if (!n) return;
+  const st = currentState();
+  try {
+    const r = await api('/api/focus/propagate', { nodes: st.nodes || [], relations: st.relations || [], disabled: [id] });
+    S.propagate = r;
+    render();
+    setToast(`若「${n.title}」不成立：${r.collapsed || 0} 个推论崩塌，${r.weakened || 0} 个被削弱。Esc 退出。`);
+  } catch (e) { setToast(e.message); }
+}
 
 /* ── 事件 ───────────────────────────────────────────────── */
 function bindStatic() {
   const vp = $('#graphViewport');
   if (vp) {
     vp.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || e.target.closest('[data-node-id]')) return;
+      if (e.button !== 0 || e.target.closest('#quoteTip') || e.target.closest('[data-node-id]')) return;
       S.drag = { x: e.clientX, y: e.clientY, ox: S.pos.x, oy: S.pos.y };
       S.moved = false;
       vp.classList.add('dragging');
@@ -628,11 +1014,21 @@ function bindStatic() {
     }, { passive: false });
     vp.addEventListener('click', (e) => {
       if (S.moved) { S.moved = false; return; }
+      if (e.target.closest('#quoteTip')) return;
+      const mother = e.target.closest('[data-chapter]');
+      if (mother) { S.expandedChapters.add(mother.dataset.chapter); S.fitPending = true; render(); return; }
       const node = e.target.closest('[data-node-id]');
       if (node) selectNode(node.dataset.nodeId);
       else { S.selected = null; hideQuote(); render(); }
     });
   }
+  const tip = $('#quoteTip');
+  if (tip) tip.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    e.stopPropagation();
+    if (b.dataset.act === 'propagate') propagateNode(b.dataset.node || S.selected);
+  });
   const input = $('#composerInput');
   if (input) {
     input.addEventListener('keydown', (e) => {
@@ -644,8 +1040,32 @@ function bindStatic() {
     input.addEventListener('input', () => {
       input.style.height = 'auto';
       input.style.height = `${Math.min(180, Math.max(58, input.scrollHeight))}px`;
+      renderControls();
     });
   }
+  const pdfInput = $('#pdfInput');
+  if (pdfInput) pdfInput.addEventListener('change', () => {
+    const f = pdfInput.files && pdfInput.files[0];
+    pdfInput.value = '';
+    if (f) ingestPdf(f);
+  });
+  const hasFiles = (e) => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
+  window.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    document.body.classList.add('dropping');
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (e.target === document.documentElement) document.body.classList.remove('dropping');
+  });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    document.body.classList.remove('dropping');
+    const f = [...(e.dataTransfer.files || [])].find((x) => /pdf$/i.test(x.name) || x.type === 'application/pdf');
+    if (f) ingestPdf(f);
+    else setToast('请拖入一份 PDF 文件。');
+  });
 }
 function toggleDebug() {
   S.debug = !S.debug;
@@ -664,7 +1084,8 @@ document.addEventListener('click', async (e) => {
   const act = el.dataset.act;
   if (act === 'append') {
     const i = $('#composerInput');
-    await appendText(i ? i.value : '');
+    if (!i || !i.value.trim()) await advance();
+    else await appendText(i.value);
   } else if (act === 'undo') undo();
   else if (act === 'reset') reset();
   else if (act === 'example') startExample();
@@ -672,10 +1093,17 @@ document.addEventListener('click', async (e) => {
   else if (act === 'fit') { S.autoFit = true; S.fitPending = true; render(); }
   else if (act === 'theme') cycleTheme();
   else if (act === 'debug') toggleDebug();
+  else if (act === 'pdf') { const f = $('#pdfInput'); if (f) f.click(); }
+  else if (act === 'chapters') { S.chaptersOpen = !S.chaptersOpen; renderChapterRow(); }
+  else if (act === 'chapter') { await jumpPdf(Number(el.dataset.page)); }
+  else if (act === 'trunk') { S.mainOnly = !S.mainOnly; S.fitPending = true; render(); }
+  else if (act === 'fold') { S.expandedChapters.clear(); S.fitPending = true; render(); }
+  else if (act === 'propagate') { await propagateNode(el.dataset.node || S.selected); }
 });
 document.addEventListener('keydown', (e) => {
   const tag = (e.target.tagName || '').toLowerCase();
-  const typing = ['input', 'textarea', 'select'].includes(tag) || e.target.isContentEditable;
+  const composerEmpty = e.target && e.target.id === 'composerInput' && !String(e.target.value || '').trim();
+  const typing = (['input', 'textarea', 'select'].includes(tag) || e.target.isContentEditable) && !composerEmpty;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
     e.preventDefault();
     toggleDebug();
@@ -683,13 +1111,14 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape') {
     if (S.debug) { toggleDebug(); return; }
+    if (S.propagate) { S.propagate = null; render(); return; }
     if (S.selected) { S.selected = null; hideQuote(); render(); return; }
     if (S.viewing != null) { viewRound(S.round); return; }
     return;
   }
   if (typing) return;
   if (e.key === 'ArrowUp') { e.preventDefault(); stepRound(-1); }
-  else if (e.key === 'ArrowDown') { e.preventDefault(); stepRound(1); }
+  else if (e.key === 'ArrowDown' || e.key === ' ') { e.preventDefault(); advance(); }
 });
 window.addEventListener('resize', () => {
   if (S.autoFit) fit(false);
@@ -697,6 +1126,9 @@ window.addEventListener('resize', () => {
 
 /* ── 启动 ───────────────────────────────────────────────── */
 async function boot() {
+  S.sessionId = newSessionId();
+  S.window = 1;
+  S.prefetchOff = new URLSearchParams(location.search).get('prefetch') === '0';
   shell();
   try {
     const [ns, ex] = await Promise.all([

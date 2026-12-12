@@ -126,6 +126,13 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/e2e/smoke.mjs" ]; then
       bad '浏览器冒烟'
       tail -50 "$TMP/e2e.log"
     fi
+    if (cd "$ROOT" && BASE_URL="$BASE" E2E_SHOTS="$ROOT/e2e/screenshots" node e2e/pdf.mjs >"$TMP/pdf.log" 2>&1); then
+      ok 'PDF 浏览器验收'
+      grep '^PDF E2E:' "$TMP/pdf.log" || true
+    else
+      bad 'PDF 浏览器验收'
+      tail -50 "$TMP/pdf.log"
+    fi
   else
     skip '浏览器冒烟（e2e 依赖未安装：cd e2e && npm install）'
   fi
