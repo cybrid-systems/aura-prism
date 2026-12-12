@@ -103,9 +103,11 @@ expect_http '逐段构图（第 1 段）' POST '/api/focus/step' 200 '"added_ids
 ROUND1="$(sed -n 's/.*"round":\([0-9]*\).*/\1/p' "$TMP/body" | head -1)"
 [ "$ROUND1" = 1 ] && ok '第 1 段轮次为 1' || bad "第 1 段轮次异常：$ROUND1"
 NODES1="$(grep -o '"id":"p1-[a-e]"' "$TMP/body" | wc -l | tr -d ' ')"
-[ "$NODES1" -ge 2 ] && [ "$NODES1" -le 4 ] && ok "第 1 段 2–4 个节点（$NODES1）" || bad "第 1 段节点数异常：$NODES1"
+[ "$NODES1" -ge 1 ] && [ "$NODES1" -le 2 ] && ok "第 1 段 1–2 个节点（$NODES1）" || bad "第 1 段节点数异常：$NODES1"
 grep -q '"drafts":\[' "$TMP/body" && ok '返回本段草稿' || bad '响应缺少 drafts'
 grep -q '"main_title"' "$TMP/body" && ok '返回上一段主线信息' || bad '响应缺少 main_title'
+grep -q '"core_title"' "$TMP/body" && ok '返回演进中的核心主旨' || bad '响应缺少 core_title'
+grep -q '"primary":true' "$TMP/body" && ok '标出主结论节点' || bad '响应缺少 primary 标记'
 expect_http '空参数新建' POST '/api/focus/new' 200 '"round":0' '{}'
 
 section '4/4 错误契约'

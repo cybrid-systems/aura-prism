@@ -5,13 +5,10 @@ const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const safeJSON = (o) => JSON.stringify(o).replace(/\\(.)/g, (m, c) => (c === '"' ? '\\u0022' : m));
 
-const ROLE = {
-  core: '核心命题', analogy: '概念 / 类比', evidence: '例证', turn: '转折',
-  premise: '前提', conclusion: '结论', develop: '展开', concept: '概念', claim: '主张',
-};
 const EMPTY_STATE = () => ({
   round: 0, title: '逐段理解', nodes: [], relations: [], clusters: [], paragraphs: [],
   added_ids: [], added_relations: [], explain: '', relation_label: '', mode: 'offline', edsl: '',
+  core_title: '', core_question: '', note: '', main_id: '', main_title: '', summary: '',
 });
 
 const S = {
@@ -94,22 +91,28 @@ function shell() {
       </section>
       <section class="graph-pane" aria-label="理解图">
         <div class="graph-toolbar">
-          <span class="label">理解图</span><span class="count" id="graphCount"></span>
+          <span class="label">阅读图</span><span class="count" id="graphCount"></span>
           <div class="graph-tools">
             <button class="btn tiny" data-act="fit">居中适配</button>
             <span class="zoom-label" id="zoomLabel">100%</span>
           </div>
         </div>
+        <div class="core-card" id="coreCard">
+          <div class="core-kicker" id="coreKicker">核心主旨</div>
+          <div class="core-title" id="coreTitle">贴入第一段，这里会提炼全篇在回答什么。</div>
+          <div class="core-sub" id="coreSub"></div>
+          <div class="core-foot"><span id="coreMeta"></span><span id="modeNote"></span></div>
+        </div>
         <div class="graph-viewport" id="graphViewport">
           <div class="graph-stage" id="graphStage"></div>
           <div class="graph-empty" id="graphEmpty">
             <div class="box">
-              <b>图会一段一段长出来</b>
-              <p>贴入一段原文，右侧只增加这一段带来的理解。<br>点节点回看原文，点左侧 #段号 回放当时的图。</p>
+              <b>一条主线会一段一段长出来</b>
+              <p>每段最多提炼一条主结论和一条支撑，按编号从上往下读。<br>点节点回看原文，点左侧 #段号 回放当时的图。</p>
             </div>
           </div>
           <div class="quote-tip" id="quoteTip"></div>
-          <div class="ghost-note">拖动平移 · 滚轮缩放</div>
+          <div class="ghost-note">从上往下读 · 拖动平移 · 滚轮缩放</div>
         </div>
         <div class="advance-bar" id="advanceBar"><span class="txt">贴入第一段，理解图会从这里开始生长。</span></div>
       </section>
@@ -173,55 +176,101 @@ function renderFlow() {
 }
 
 /* ── 右栏：图布局与绘制 ─────────────────────────────────── */
-const GEO = { W: 204, H: 58, PADX: 26, PADY: 20, CLW: 288, CLGAP: 54, ROWGAP: 16, HEAD: 42 };
-function wrapTitle(title, max = 9) {
-  const chars = [...String(title || '')];
-  if (chars.length <= max) return [chars.join('')];
-  return [chars.slice(0, max).join(''), chars.slice(max, max * 2).join('')];
+const GEO = { PADX: 26, PADY: 22, SPINE_X: 70, CARD_X: 112, CARD_W: 476, SUP_W: 224, SUP_GAP: 52, ROW_GAP: 26 };
+const ROLE_LABEL = {
+  core: '开篇', analogy: '类比', evidence: '例证', turn: '转折',
+  premise: '前提', conclusion: '结论', develop: '推进', question: '提问',
+};
+function wrapChars(text, max) {
+  const chars = [...String(text || '').trim()];
+  if (!chars.length) return [''];
+  const close = '，。；：！？、”’）》】';
+  const open = '“‘（《【';
+  const lines = [];
+  let i = 0;
+  while (i < chars.length) {
+    let cut = Math.min(chars.length, i + max);
+    if (cut < chars.length) {
+      while (cut > i + 2 && close.includes(chars[cut])) cut++;
+      if (cut > i + 2 && open.includes(chars[cut - 1])) cut--;
+    }
+    lines.push(chars.slice(i, cut).join(''));
+    i = cut;
+  }
+  return lines;
+}
+function roleLabel(n) { return ROLE_LABEL[n.role] || '推进'; }
+function relLabelOf(n) {
+  const map = { turn: '但转折在于', conclusion: '因此推出', analogy: '换成类比', evidence: '举例说明', premise: '前提是', question: '提出问题', develop: '接着推进' };
+  return map[n.role] || '接着推进';
 }
 function layoutGraph(st) {
   const nodes = st.nodes || [];
-  const clusters = (st.clusters || []).filter((c) => c && c.id);
-  const known = new Set(clusters.map((c) => c.id));
-  for (const n of nodes) if (!known.has(n.cluster)) { clusters.push({ id: n.cluster || 'c0', label: '主题', from: n.round, to: n.round }); known.add(n.cluster); }
+  const rounds = [...new Set(nodes.map((n) => Number(n.round) || 1))].sort((a, b) => a - b);
   const positions = new Map();
-  const boxes = [];
-  let maxH = 0;
-  clusters.forEach((c, ci) => {
-    const list = nodes.filter((n) => n.cluster === c.id);
-    const x = GEO.PADX + ci * (GEO.CLW + GEO.CLGAP);
-    const h = GEO.HEAD + Math.max(1, list.length) * (GEO.H + GEO.ROWGAP) + 12;
-    maxH = Math.max(maxH, h);
-    boxes.push({ c, x, y: GEO.PADY, w: GEO.CLW, h });
-    list.forEach((n, ri) => positions.set(n.id, {
-      x: x + 22, y: GEO.PADY + GEO.HEAD + ri * (GEO.H + GEO.ROWGAP), w: GEO.W, h: GEO.H,
-    }));
+  const rows = [];
+  let y = GEO.PADY;
+  rounds.forEach((r) => {
+    const list = nodes.filter((n) => (Number(n.round) || 1) === r);
+    const primary = list.find((n) => n.primary) || list[0];
+    const supports = list.filter((n) => n !== primary);
+    const pLines = wrapChars(primary.title, 25);
+    const pH = Math.max(64, 38 + pLines.length * 22 + 6);
+    const p = { x: GEO.CARD_X, y, w: GEO.CARD_W, h: pH, lines: pLines, node: primary };
+    positions.set(primary.id, p);
+    let sy = y;
+    const sBoxes = [];
+    supports.forEach((s) => {
+      const lines = wrapChars(s.title, 16);
+      const h = Math.max(48, 31 + lines.length * 18 + 6);
+      const box = { x: GEO.CARD_X + GEO.CARD_W + GEO.SUP_GAP, y: sy, w: GEO.SUP_W, h, lines, node: s };
+      positions.set(s.id, box);
+      sBoxes.push(box);
+      sy += h + 10;
+    });
+    const rowH = Math.max(pH, sBoxes.length ? sy - 10 - y : 0);
+    rows.push({ round: r, primary, p, supports: sBoxes, y, h: rowH });
+    y += rowH + GEO.ROW_GAP;
   });
-  const sameH = Math.max(maxH, 160);
-  for (const b of boxes) b.h = sameH;
-  const width = GEO.PADX * 2 + Math.max(1, clusters.length) * GEO.CLW + Math.max(0, clusters.length - 1) * GEO.CLGAP;
-  const height = GEO.PADY * 2 + Math.max(220, sameH);
-  return { positions, boxes, width, height, nodes };
+  const last = rows[rows.length - 1];
+  const width = GEO.CARD_X + GEO.CARD_W + GEO.SUP_GAP + GEO.SUP_W + GEO.PADX;
+  const height = (last ? last.y + last.h : 180) + GEO.PADY;
+  return { positions, rows, width, height, nodes };
 }
 function markerDefs() {
   return `<defs>
     <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--border-strong)"/></marker>
     <marker id="ar-hot" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--accent)"/></marker>
-    <marker id="ar-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--amber)"/></marker>
-    <marker id="ar-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--red)"/></marker>
   </defs>`;
 }
-function edgePath(a, b, same) {
-  if (same) {
-    // 同一主题簇内：沿右侧留白走线，不穿过节点；标签落在留白里。
-    const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x + b.w, y2 = b.y + b.h / 2;
-    const gx = Math.max(x1, x2) + 18;
-    return { d: `M${x1},${y1} C${gx},${y1} ${gx},${y2} ${x2},${y2}`, x: gx, y: (y1 + y2) / 2 };
-  }
-  // 跨主题簇：从右缘走到下一簇左缘，标签留在簇间空隙。
+function supportPath(a, b) {
   const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x, y2 = b.y + b.h / 2;
-  const bend = Math.max(22, Math.abs(x2 - x1) * 0.32);
-  return { d: `M${x1},${y1} C${x1 + bend},${y1} ${x2 - bend},${y2} ${x2},${y2}`, x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
+  const bend = Math.max(16, (x2 - x1) * 0.55);
+  return { d: `M${x1},${y1} C${x1 + bend},${y1} ${x2 - bend},${y2} ${x2},${y2}`, x: (x1 + x2) / 2, y: Math.min(y1, y2) - 10 };
+}
+function nodeGroup(n, box, primary) {
+  const lines = box.lines;
+  const fresh = new Set((viewState().added_ids || []).map(String)).has(String(n.id)) ? 'is-new' : '';
+  const sel = S.selected === n.id ? 'is-sel' : '';
+  const quote = n.src ? n.src.quote || '' : '';
+  const titleLines = lines.map((l, i) => `<tspan x="${primary ? 20 : 14}" dy="${i ? (primary ? 22 : 18) : 0}">${esc(l)}</tspan>`).join('');
+  if (primary) {
+    return `<g class="node spine-node role-${esc(n.role || 'develop')} ${sel} ${fresh}" data-node-id="${esc(n.id)}" transform="translate(${box.x},${box.y})">
+      <rect class="node-bg" width="${box.w}" height="${box.h}" rx="11"/>
+      <rect class="node-side" x="0" y="0" width="3.5" height="${box.h}" rx="1.7"/>
+      <text class="node-kicker" x="20" y="19">第 ${n.round} 段 · ${esc(roleLabel(n))}</text>
+      <text class="node-title" x="20" y="38">${titleLines}</text>
+      ${fresh ? `<circle class="new-dot" cx="${box.w - 13}" cy="13" r="2.8"/>` : ''}
+      <title>${esc(n.title)}${quote ? '\n「' + esc(quote) + '」' : ''}</title>
+    </g>`;
+  }
+  return `<g class="node support-node role-${esc(n.role || 'develop')} ${sel} ${fresh}" data-node-id="${esc(n.id)}" transform="translate(${box.x},${box.y})">
+    <rect class="node-bg" width="${box.w}" height="${box.h}" rx="9"/>
+    <text class="node-kicker" x="14" y="16">${esc(roleLabel(n))}</text>
+    <text class="node-title" x="14" y="32">${titleLines}</text>
+    ${fresh ? `<circle class="new-dot" cx="${box.w - 11}" cy="10" r="2.4"/>` : ''}
+    <title>${esc(n.title)}${quote ? '\n「' + esc(quote) + '」' : ''}</title>
+  </g>`;
 }
 function renderGraph() {
   const st = viewState();
@@ -229,9 +278,9 @@ function renderGraph() {
   const empty = $('#graphEmpty');
   const nodes = st.nodes || [];
   const rels = st.relations || [];
-  const newIds = new Set((st.added_ids || []).map(String));
   const newRels = new Set((st.added_relations || []).map((r) => `${r.from}>${r.to}`));
-  $('#graphCount').textContent = nodes.length ? `${nodes.length} 个节点 · ${rels.length} 条关系` : '';
+  const primaries = nodes.filter((n) => n.primary).length || 0;
+  $('#graphCount').textContent = nodes.length ? `${primaries} 条主结论 · ${nodes.length} 个节点` : '';
   if (!nodes.length) {
     stage.innerHTML = '';
     empty.style.display = 'grid';
@@ -243,56 +292,62 @@ function renderGraph() {
   empty.style.display = 'none';
   if (S.selected && !nodes.some((n) => n.id === S.selected)) S.selected = null;
   S.layout = layoutGraph(st);
-  const { positions, boxes, width, height } = S.layout;
+  const { positions, rows, width, height } = S.layout;
   const parts = [markerDefs()];
-  for (const box of boxes) {
-    const c = box.c;
-    const range = Number(c.from) === Number(c.to) ? `第 ${c.from} 段` : `第 ${c.from}–${c.to} 段`;
-    parts.push(`<rect class="cluster-bg" x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="14"/>`);
-    parts.push(`<text class="cluster-label" x="${box.x + 20}" y="${box.y + 24}">${esc(c.label || '主题')}</text>`);
-    parts.push(`<text class="cluster-meta" x="${box.x + 20}" y="${box.y + 39}">${esc(range)}</text>`);
-  }
-  for (const r of rels) {
-    const chain = /-a$/.test(r.from) && /-a$/.test(r.to);
-    const a = positions.get(chain ? r.to : r.from), b = positions.get(chain ? r.from : r.to);
-    if (!a || !b) continue;
-    const same = a.x === b.x;
-    const p = edgePath(a, b, same);
-    const hot = newRels.has(`${r.from}>${r.to}`);
-    const cls = ['edge', r.type || 'supports', hot ? 'is-new' : '', chain ? '' : 'secondary'].filter(Boolean).join(' ');
-    const marker = r.type === 'refutes' ? 'ar-bad' : r.type === 'contrasts' ? 'ar-warn' : hot ? 'ar-hot' : 'ar';
-    parts.push(`<path class="${cls}" d="${p.d}" marker-end="url(#${marker})"/>`);
-    if (chain || nodes.length <= 6) {
-      const label = r.label || (r.type === 'contrasts' ? '转折' : r.type === 'depends' ? '因为' : r.type === 'refutes' ? '反驳' : '推进');
-      const lw = [...label].length * 11 + 10;
-      const lx = p.x;
-      const ly = p.y;
-      parts.push(`<rect x="${lx - lw / 2}" y="${ly - 9}" width="${lw}" height="16" rx="6" fill="var(--surface)" opacity="0.92"/>`);
-      parts.push(`<text class="rel-label ${hot ? 'on-new' : ''}" x="${lx}" y="${ly + 2}" text-anchor="middle">${esc(label)}</text>`);
+  const relBetween = (from, to) => rels.find((r) => String(r.from) === String(from) && String(r.to) === String(to));
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const cy = row.p.y + 19;
+    parts.push(`<line class="spine-link" x1="${GEO.SPINE_X + 10}" y1="${cy}" x2="${row.p.x}" y2="${cy}"/>`);
+    if (i > 0) {
+      const prev = rows[i - 1];
+      const py = prev.p.y + 19;
+      const rel = relBetween(prev.primary.id, row.primary.id);
+      const hot = rel && newRels.has(`${rel.from}>${rel.to}`);
+      parts.push(`<path class="spine-edge ${hot ? 'is-new' : ''}" d="M${GEO.SPINE_X},${py + 10} L${GEO.SPINE_X},${cy - 10}" marker-end="url(#${hot ? 'ar-hot' : 'ar'})"/>`);
+      const label = (rel && rel.label) || relLabelOf(row.primary);
+      const gapTop = prev.p.y + prev.p.h, gapBottom = row.p.y;
+      parts.push(`<text class="spine-label ${hot ? 'on-new' : ''}" x="${GEO.SPINE_X + 14}" y="${gapTop + Math.max(12, (gapBottom - gapTop) / 2 + 3)}">${esc(label)}</text>`);
+    }
+    parts.push(`<circle class="spine-dot" cx="${GEO.SPINE_X}" cy="${cy}" r="10"/>`);
+    parts.push(`<text class="spine-num" x="${GEO.SPINE_X}" y="${cy + 3.5}">${row.round}</text>`);
+    for (const sbox of row.supports) {
+      const rel = relBetween(sbox.node.id, row.primary.id);
+      const hot = rel && newRels.has(`${rel.from}>${rel.to}`);
+      const sp = supportPath(row.p, sbox);
+      parts.push(`<path class="support-edge ${hot ? 'is-new' : ''}" d="${sp.d}" marker-end="url(#${hot ? 'ar-hot' : 'ar'})"/>`);
+      const slabel = (rel && rel.label) || '补充';
+      parts.push(`<text class="support-label ${hot ? 'on-new' : ''}" x="${sp.x}" y="${sp.y}">${esc(slabel)}</text>`);
     }
   }
-  for (const n of nodes) {
-    const p = positions.get(n.id);
-    if (!p) continue;
-    const lines = wrapTitle(n.title, 9);
-    const role = n.role || 'develop';
-    const sel = S.selected === n.id ? 'is-sel' : '';
-    const fresh = newIds.has(n.id) ? 'is-new' : '';
-    const quote = n.src ? n.src.quote || '' : '';
-    parts.push(`<g class="node role-${esc(role)} ${sel} ${fresh}" data-node-id="${esc(n.id)}" transform="translate(${p.x},${p.y})">
-      <rect class="node-bg" width="${GEO.W}" height="${GEO.H}" rx="9"/>
-      <text class="role-tag" x="12" y="14">${esc(ROLE[role] || '理解')}</text>
-      <text class="node-title" x="12" y="32">${lines.map((l, i) => `<tspan x="12" dy="${i ? '16' : '0'}">${esc(l)}</tspan>`).join('')}</text>
-      ${fresh ? '<circle class="new-dot" cx="' + (GEO.W - 11) + '" cy="11" r="2.6"/>' : ''}
-      <title>${esc(n.title)}${quote ? '\n「' + esc(quote) + '」' : ''}</title>
-    </g>`);
+  for (const row of rows) {
+    parts.push(nodeGroup(row.primary, row.p, true));
+    for (const sbox of row.supports) parts.push(nodeGroup(sbox.node, sbox, false));
   }
-  stage.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="逐段理解图">${parts.join('')}</svg>`;
+  stage.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="阅读叙事图">${parts.join('')}</svg>`;
   applyTransform(false);
   if (S.fitPending) {
     S.fitPending = false;
     requestAnimationFrame(() => fit(true));
   }
+}
+function renderCore() {
+  const st = viewState();
+  const kicker = $('#coreKicker'), title = $('#coreTitle'), sub = $('#coreSub');
+  const meta = $('#coreMeta'), note = $('#modeNote');
+  if (!kicker || !title) return;
+  const nodes = st.nodes || [];
+  const primary = nodes.find((n) => n.primary) || nodes[0];
+  kicker.textContent = S.viewing != null ? '回看 · 核心主旨' : '核心主旨';
+  title.textContent = (st.core_title && String(st.core_title).trim()) || (primary ? primary.title : '贴入第一段，这里会提炼全篇在回答什么。');
+  const q = st.core_question && String(st.core_question).trim();
+  sub.textContent = nodes.length ? (q ? `作者在回答：${q}` : '顺着编号从上往下读，就是全文脉络。') : '';
+  meta.textContent = nodes.length ? `${nodes.filter((n) => n.primary).length || 1} 条主结论 · 读到第 ${st.round} 段` : '';
+  if (!note) return;
+  const mode = st.mode || 'offline';
+  if (mode === 'llm') note.textContent = 'DeepSeek Flash · 深度语义构图';
+  else if (st.note && String(st.note).includes('失败')) note.textContent = st.note;
+  else note.textContent = '离线基础模式 · 配置 DEEPSEEK_API_KEY 可开启深度语义构图';
 }
 function applyTransform(animate) {
   const stage = $('#graphStage');
@@ -306,11 +361,12 @@ function fit(animate = true) {
   const vp = $('#graphViewport');
   if (!vp || !S.layout) return;
   const vw = vp.clientWidth || 1, vh = vp.clientHeight || 1;
-  const maxScale = (S.layout.boxes || []).length <= 2 ? 1.55 : 1.12;
-  const scale = clamp(Math.min((vw - 40) / S.layout.width, (vh - 34) / S.layout.height), 0.45, maxScale);
+  const rowCount = (S.layout.rows || []).length;
+  const maxScale = rowCount <= 2 ? 1.22 : rowCount <= 4 ? 1.06 : 0.98;
+  const scale = clamp(Math.min((vw - 36) / S.layout.width, (vh - 26) / S.layout.height), 0.42, maxScale);
   S.pos.scale = scale;
   S.pos.x = (vw - S.layout.width * scale) / 2;
-  S.pos.y = (vh - S.layout.height * scale) / 2;
+  S.pos.y = S.layout.height * scale <= vh - 30 ? 18 : 0;
   applyTransform(animate);
 }
 function hideQuote() {
@@ -371,7 +427,7 @@ function renderDebug() {
   const logs = S.logs.slice(0, 12).map((l) => `<div class="log-line"><b>${esc(l.method)} ${esc(l.path)}</b><span class="${l.error ? 'bad' : ''}">${l.status || '—'} · ${l.ms}ms${l.error ? ' · ' + esc(l.error) : ''}</span></div>`).join('') || '<div>还没有请求。</div>';
   b.innerHTML = `
     <h3>构建</h3>
-    <div>stateless step · paragraphs: ${S.paragraphs.length}<br>round: ${S.round} · viewing: ${S.viewing == null ? 'live' : S.viewing}<br>nodes: ${(st.nodes || []).length} · relations: ${(st.relations || []).length} · mode: ${esc(st.mode || '—')}</div>
+    <div>stateless step · paragraphs: ${S.paragraphs.length}<br>round: ${S.round} · viewing: ${S.viewing == null ? 'live' : S.viewing}<br>nodes: ${(st.nodes || []).length} · relations: ${(st.relations || []).length} · mode: ${esc(st.mode || '—')}<br>core: ${esc(st.core_title || '—')}<br>question: ${esc(st.core_question || '—')}${st.note ? '<br>note: ' + esc(st.note) : ''}</div>
     <h3>最近请求</h3><div>${logs}</div>
     <h3>本段 EDSL</h3><pre>${esc(st.edsl || '（尚无）')}</pre>`;
 }
@@ -379,6 +435,7 @@ function render() {
   document.documentElement.dataset.theme = S.theme === 'auto' ? '' : S.theme;
   renderFlow();
   renderGraph();
+  renderCore();
   renderAdvance();
   renderControls();
   renderDebug();
@@ -405,8 +462,9 @@ async function appendText(text, opts = {}) {
       ...prev, ok: true, round: n, title: r.title || S.title, paragraphs, nodes, relations,
       clusters: r.clusters || prev.clusters || [], added_ids: r.added_ids || [],
       added_relations: r.added_relations || [], explain: r.explain || '', relation_label: r.relation_label || '',
-      prev_title: r.prev_title || '', core_title: r.core_title || '', main_id: r.main_id || '',
-      main_title: r.main_title || '', summary: r.summary || prev.summary || '',
+      prev_title: r.prev_title || '', core_title: r.core_title || prev.core_title || '', main_id: r.main_id || '',
+      main_title: r.main_title || '', core_question: r.core_question || prev.core_question || '',
+      summary: r.summary || prev.summary || '', note: r.note || prev.note || '',
       gate: r.gate || prev.gate, mode: r.mode || prev.mode, edsl: r.edsl || prev.edsl || '',
     };
     S.paragraphs = paragraphs.map((p) => p.text);
