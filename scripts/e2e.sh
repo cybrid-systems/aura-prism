@@ -27,3 +27,4 @@ BASE_URL="http://127.0.0.1:$PORT" E2E_SHOTS="${E2E_SHOTS:-e2e/screenshots}" node
 if [ ! -f e2e/fixtures/long-tech.pdf ]; then (cd e2e && node make-pdf.mjs); fi
 BASE_URL="http://127.0.0.1:$PORT" E2E_SHOTS="${E2E_SHOTS:-e2e/screenshots}" node e2e/pdf.mjs
 BASE_URL="http://127.0.0.1:$PORT" E2E_SHOTS="${E2E_SHOTS:-e2e/screenshots}" node e2e/eli5.mjs
+BASE_URL="http://127.0.0.1:$PORT" E2E_SHOTS="${E2E_SHOTS:-e2e/screenshots}" node e2e/final.mjs

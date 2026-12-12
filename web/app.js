@@ -44,6 +44,90 @@ function saveEli5Cache() {
     localStorage.setItem('prism-eli5', JSON.stringify(obj));
   } catch {}
 }
+const SESSION_KEY = 'prism-session';
+function idbOpen() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('prism-pdf', 1);
+    r.onupgradeneeded = () => { try { r.result.createObjectStore('files'); } catch {} };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function idbPut(buf) {
+  const db = await idbOpen();
+  return new Promise((res, rej) => { const tx = db.transaction('files', 'readwrite'); tx.objectStore('files').put(buf, 'last'); tx.oncomplete = () => res(true); tx.onerror = () => rej(tx.error); });
+}
+async function idbGet() {
+  const db = await idbOpen();
+  return new Promise((res, rej) => { const tx = db.transaction('files', 'readonly'); const q = tx.objectStore('files').get('last'); q.onsuccess = () => res(q.result || null); q.onerror = () => rej(q.error); });
+}
+function saveSession() {
+  if (!S.round && !S.pdfDoc) return;
+  try {
+    const payload = {
+      v: 1, ts: Date.now(), title: S.title, round: S.round, viewing: S.viewing,
+      paragraphs: S.paragraphs, states: [...S.states.entries()],
+      expanded: [...S.expandedChapters], mainOnly: S.mainOnly, collapseChapters: S.collapseChapters,
+      pdf: S.pdfDoc || S.pdfTotal ? {
+        key: S.pdfKey || 'last', title: S.pdfTitle, total: S.pdfTotal, loaded: S.pdfLoaded,
+        queue: S.pdfQueue, outline: S.pdfOutline, chapter: S.pdfChapter,
+        headings: [...S.pdfHeadings.entries()], derived: S.pdfOutlineDerived,
+      } : null,
+    };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(payload));
+  } catch (e) {
+    try { localStorage.removeItem(SESSION_KEY); } catch {}
+  }
+}
+function loadSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const x = JSON.parse(raw);
+    return x && x.v === 1 ? x : null;
+  } catch { return null; }
+}
+function clearSession() {
+  try { localStorage.removeItem(SESSION_KEY); } catch {}
+  idbPut(new ArrayBuffer(0)).catch(() => {});
+}
+async function restoreSession() {
+  const x = loadSession();
+  if (!x || !x.states || !x.states.length) return false;
+  S.states = new Map(x.states.map(([k, v]) => [Number(k), v]));
+  S.round = Number(x.round) || 0;
+  S.viewing = x.viewing == null ? null : Number(x.viewing);
+  S.paragraphs = x.paragraphs || [];
+  S.title = x.title || S.title;
+  refreshEli5Marks();
+  S.expandedChapters = new Set(x.expanded || []);
+  S.mainOnly = !!x.mainOnly;
+  S.collapseChapters = x.collapseChapters !== false;
+  S.focusPara = S.round;
+  S.selected = null;
+  S.propagate = null;
+  S.highlight = null;
+  if (x.pdf && x.pdf.total) {
+    Object.assign(S, {
+      pdfKey: x.pdf.key || 'last', pdfTitle: x.pdf.title || '', pdfTotal: x.pdf.total || 0,
+      pdfLoaded: x.pdf.loaded || 0, pdfQueue: x.pdf.queue || [], pdfOutline: x.pdf.outline || [],
+      pdfChapter: x.pdf.chapter || '', pdfHeadings: new Map(x.pdf.headings || []),
+      pdfOutlineDerived: !!x.pdf.derived,
+    });
+    try {
+      const buf = await idbGet();
+      if (buf && buf.byteLength) {
+        S.pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
+      }
+    } catch (e) { S.pdfError = 'PDF 文件未能从本地恢复，已读段落与图仍在。'; }
+  }
+  S.fitPending = true;
+  render();
+  setToast('已回到上次读到的位置。');
+  const ci = $('#composerInput'); if (ci) ci.focus();
+  if (S.pdfDoc && S.pdfQueue.length < 3 && S.pdfLoaded < S.pdfTotal) ensurePdfAhead();
+  return true;
+}
 function eli5DocKey() { return (S.title || 'doc').slice(0, 40); }
 function eli5Key(pid, kind, text, depth, variant) { return `${eli5DocKey()}|${pid}|${kind}|${text}|${depth}|${variant}`; }
 function refreshEli5Marks() {
@@ -62,7 +146,7 @@ const S = {
   prefetchStats: null, lastStepMs: 0, mainOnly: false, propagate: null, prefetchOff: false,
   collapseChapters: true, expandedChapters: new Set(),
   lens: null, eli5: null, eli5Cache: new Map(), eli5Marks: new Set(), highlight: null,
-  eli5Preheat: null, lensEditing: false,
+  eli5Preheat: null, lensEditing: false, pdfKey: '',
 };
 window.__prism = { S, pdfjsLib };
 
@@ -364,6 +448,7 @@ async function loadPdfPages(until) {
     refreshPdfOutline();
     renderFlow();
     renderChapterRow();
+    saveSession();
   }
 }
 async function ingestPdf(file) {
@@ -392,13 +477,15 @@ async function ingestPdf(file) {
   render();
   try {
     const buf = await file.arrayBuffer();
+    S.pdfKey = 'last';
+    idbPut(buf).catch(() => {});
     const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
     S.pdfDoc = doc;
     S.pdfTotal = doc.numPages;
     try {
       const meta = await doc.getMetadata();
       const t = meta && meta.info && meta.info.Title;
-      if (t && String(t).trim()) { S.pdfTitle = String(t).trim(); S.title = S.pdfTitle; }
+      if (t && String(t).trim()) { S.pdfTitle = String(t).trim(); S.title = S.pdfTitle; refreshEli5Marks(); }
     } catch {}
     let outline = [];
     try { outline = await doc.getOutline(); } catch {}
@@ -415,6 +502,7 @@ async function ingestPdf(file) {
   } finally {
     S.pdfBusy = false;
     render();
+    saveSession();
   }
 }
 async function jumpPdf(page) {
@@ -433,6 +521,7 @@ async function jumpPdf(page) {
   }
   renderFlow();
   renderChapterRow();
+  saveSession();
   schedulePrefetch();
 }
 function ensurePdfAhead() {
@@ -892,6 +981,7 @@ async function appendText(text, opts = {}) {
     render();
     schedulePrefetch();
     preheatEli5();
+    saveSession();
     return true;
   } catch (e) {
     S.lastError = e;
@@ -918,6 +1008,7 @@ async function undo() {
   S.scrollPara = true;
   S.fitPending = S.autoFit;
   render();
+  saveSession();
   setToast(k ? '已撤回上一段。' : '已回到空白。');
 }
 function reset() {
@@ -936,6 +1027,7 @@ function reset() {
   S.window += 1;
   S.prefetchStats = null;
   S.fitPending = true;
+  clearSession();
   const i = $('#composerInput'); if (i) { i.value = ''; i.style.height = ''; i.focus(); }
   render();
   setToast('已清空，重新开始。');
@@ -958,6 +1050,7 @@ async function startExample() {
   S.pdfChapter = ''; S.pdfError = ''; S.chaptersOpen = false;
   S.sessionId = newSessionId();
   S.window += 1;
+  clearSession();
   S.focusPara = 0;
   S.demo = { i: 0, total: ps.length };
   S.autoFit = true;
@@ -989,6 +1082,7 @@ function viewRound(k) {
   S.fitPending = S.autoFit;
   hideQuote();
   render();
+  saveSession();
 }
 function stepRound(dir) {
   if (!S.round) return;
@@ -1081,7 +1175,8 @@ function renderEli5() {
       ${ev ? `<button class="eli5-ev" data-act="eli5-evidence" data-para="${esc(a.evidence.paragraph_id || e.pid)}" data-quote="${esc(ev)}">原文依据：<mark>${esc(ev)}</mark></button>` : `<div class="eli5-note">未能在原文中定位到直接依据。</div>`}
       ${a.note ? `<div class="eli5-note">${esc(a.note)}</div>` : ''}`;
   }
-  card.innerHTML = `<div class="eli5-head"><span>小白解析 · ${esc(title)}</span><button class="icon-btn" data-act="eli5-close" aria-label="关闭">×</button></div>
+  const pg = e.page ? `p.${e.page} · ` : '';
+  card.innerHTML = `<div class="eli5-head"><span>小白解析 · ${pg}${esc(title)}</span><button class="icon-btn" data-act="eli5-close" aria-label="关闭">×</button></div>
     <div class="eli5-body">${body}</div>
     ${a && !e.loading && !e.error ? `<div class="eli5-actions">
       <button class="btn primary" data-act="eli5-deeper" ${deeper ? 'disabled' : ''}>${deeper ? '已经是最浅的解释了' : '还是没懂，再浅一层'}</button>
@@ -1122,11 +1217,11 @@ async function fetchEli5() {
     renderEli5();
   }
 }
-function openEli5({ kind, text, pid, paragraph, anchor }) {
+function openEli5({ kind, text, pid, paragraph, anchor, page, chapter }) {
   if (!text || !paragraph) return;
   S.highlight = null;
   const bubble = $('#eli5Bubble'); if (bubble) bubble.hidden = true;
-  S.eli5 = { kind, text, pid, paragraph, depth: 1, variant: 0, answer: null, loading: true, error: '' };
+  S.eli5 = { kind, text, pid, paragraph, page: page || 0, chapter: chapter || '', depth: 1, variant: 0, answer: null, loading: true, error: '' };
   positionEli5(anchor);
   fetchEli5();
 }
@@ -1221,7 +1316,7 @@ function bindStatic() {
       if (S.moved) { S.moved = false; return; }
       if (e.target.closest('#quoteTip')) return;
       const mother = e.target.closest('[data-chapter]');
-      if (mother) { S.expandedChapters.add(mother.dataset.chapter); S.fitPending = true; render(); return; }
+      if (mother) { S.expandedChapters.add(mother.dataset.chapter); S.fitPending = true; render(); saveSession(); return; }
       const node = e.target.closest('[data-node-id]');
       if (node) selectNode(node.dataset.nodeId);
       else { S.selected = null; hideQuote(); render(); }
@@ -1236,7 +1331,7 @@ function bindStatic() {
     const round = Number(item.dataset.round);
     eli5Press = setTimeout(() => {
       const p = paraByRound(round);
-      if (p) openEli5({ kind: 'passage', text: p.text.slice(0, 24), pid: p.id, paragraph: p.text, anchor: item.getBoundingClientRect() });
+      if (p) openEli5({ kind: 'passage', text: p.text.slice(0, 24), pid: p.id, paragraph: p.text, anchor: item.getBoundingClientRect(), page: p.page, chapter: p.chapter });
     }, 550);
   });
   if (flow) flow.addEventListener('pointerup', () => { if (eli5Press) clearTimeout(eli5Press); });
@@ -1253,7 +1348,7 @@ function bindStatic() {
     const p = paraByRound(Number(item.dataset.round));
     if (!p) return;
     const rect = sel.getRangeAt(0).getBoundingClientRect();
-    S.eli5Selection = { text, pid: p.id, paragraph: p.text, rect };
+    S.eli5Selection = { text, pid: p.id, paragraph: p.text, rect, page: p.page, chapter: p.chapter };
     const b = $('#eli5Bubble');
     if (b) {
       b.hidden = false;
@@ -1272,7 +1367,7 @@ function bindStatic() {
       const n = nodeById(id);
       if (n && n.src) {
         const p = paraByPid(n.src.para);
-        if (p) openEli5({ kind: 'passage', text: n.title, pid: n.src.para, paragraph: p.text, anchor: tip.getBoundingClientRect() });
+        if (p) openEli5({ kind: 'passage', text: n.title, pid: n.src.para, paragraph: p.text, anchor: tip.getBoundingClientRect(), page: p.page, chapter: p.chapter });
       }
     }
   });
@@ -1346,17 +1441,17 @@ document.addEventListener('click', async (e) => {
   else if (act === 'pdf') { const f = $('#pdfInput'); if (f) f.click(); }
   else if (act === 'chapters') { S.chaptersOpen = !S.chaptersOpen; renderChapterRow(); }
   else if (act === 'chapter') { await jumpPdf(Number(el.dataset.page)); }
-  else if (act === 'trunk') { S.mainOnly = !S.mainOnly; S.fitPending = true; render(); }
-  else if (act === 'fold') { S.expandedChapters.clear(); S.fitPending = true; render(); }
+  else if (act === 'trunk') { S.mainOnly = !S.mainOnly; S.fitPending = true; render(); saveSession(); }
+  else if (act === 'fold') { S.expandedChapters.clear(); S.fitPending = true; render(); saveSession(); }
   else if (act === 'propagate') { await propagateNode(el.dataset.node || S.selected); }
   else if (act === 'eli5-close') closeEli5();
   else if (act === 'eli5-bubble') {
     const sel = S.eli5Selection;
-    if (sel) openEli5({ kind: 'term', text: sel.text, pid: sel.pid, paragraph: sel.paragraph, anchor: sel.rect });
+    if (sel) openEli5({ kind: 'term', text: sel.text, pid: sel.pid, paragraph: sel.paragraph, anchor: sel.rect, page: sel.page, chapter: sel.chapter });
   }
   else if (act === 'eli5-passage') {
     const p = paraByRound(Number(el.dataset.round));
-    if (p) openEli5({ kind: 'passage', text: p.text.slice(0, 24), pid: p.id, paragraph: p.text, anchor: el.getBoundingClientRect() });
+    if (p) openEli5({ kind: 'passage', text: p.text.slice(0, 24), pid: p.id, paragraph: p.text, anchor: el.getBoundingClientRect(), page: p.page, chapter: p.chapter });
   }
   else if (act === 'eli5-deeper') eli5Deeper();
   else if (act === 'eli5-variant') eli5Variant();
@@ -1396,10 +1491,17 @@ document.addEventListener('keydown', (e) => {
     if (S.viewing != null) { viewRound(S.round); return; }
     return;
   }
+  if (!typing && e.target.id !== 'composerInput' && (e.key === 'e' || e.key === 'E')) {
+    e.preventDefault();
+    const p = paraByRound(S.viewing == null ? S.round : S.viewing);
+    if (p) openEli5({ kind: 'passage', text: p.text.slice(0, 24), pid: p.id, paragraph: p.text, anchor: { left: innerWidth / 2, top: 180, bottom: 180 }, page: p.page, chapter: p.chapter });
+    return;
+  }
   if (typing) return;
   if (e.key === 'ArrowUp') { e.preventDefault(); stepRound(-1); }
   else if (e.key === 'ArrowDown' || e.key === ' ') { e.preventDefault(); advance(); }
 });
+window.addEventListener('beforeunload', () => saveSession());
 window.addEventListener('resize', () => {
   if (S.autoFit) fit(false);
 });
@@ -1413,6 +1515,7 @@ async function boot() {
   S.window = 1;
   S.prefetchOff = new URLSearchParams(location.search).get('prefetch') === '0';
   shell();
+  if (await restoreSession()) return;
   try {
     const [ns, ex] = await Promise.all([
       api('/api/focus/new', { title: '逐段读懂一篇文章' }),
