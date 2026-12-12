@@ -37,6 +37,7 @@ const S = {
   theme: localStorage.getItem('prism-theme') || 'auto',
   compiling: null, compileTimer: null, toast: null, toastTimer: null,
   lastDebug: null, paper: null, readSession: null, session: null,
+  readSteps: {}, readStep: null, readProgress: 1, readLoading: false, readError: null, readToken: 0, readPrefetch: {},
   states: {}, diffKey: null, diffError: null, openStep: null,
 };
 
@@ -186,8 +187,10 @@ async function openDoc(id, opts = {}) {
   S.compareA = S.scene === 'compare' ? id : null;
   S.compareB = S.scene === 'compare' ? (id === 'monolith-first' ? 'services-first' : 'monolith-first') : null;
   S.paper = d.paper || null;
-  S.readSession = d.readSession || null;
+  S.readSession = null; S.readSteps = {}; S.readStep = null; S.readProgress = 1;
+  S.readLoading = false; S.readError = null; S.readToken += 1; S.readPrefetch = {};
   refresh();
+  if (S.scene === 'guided' || S.view === 'guided') startRead(d);
   requestAnimationFrame(() => scrollPara(S.para, 'auto'));
 }
 
@@ -469,7 +472,7 @@ function relationLabel(d, n) {
   if (cur.some((x) => kindOf(x) === 'thesis')) return '展开说明';
   return '展开说明';
 }
-function viewGuided(d) {
+function viewGuidedFallback(d) {
   const ps = paras(d); const n = clamp(S.para, 1, Math.max(1, ps.length)); const p = ps[n - 1];
   const cur = paraNodes(d, n).slice(0, 3);
   const more = Math.max(0, paraNodes(d, n).length - 3);
@@ -478,6 +481,117 @@ function viewGuided(d) {
     <div class="card tight"><div class="row"><span class="small mut">第 ${n} / ${ps.length} 段</span><span class="grow"></span><span class="pill">${esc(rel)}</span></div><div class="progress-line"><i style="width:${ps.length ? Math.round(n / ps.length * 100) : 0}%"></i></div><div class="row"><button class="btn small" data-act="prev" ${n <= 1 ? 'disabled' : ''}>${icon('left')} 上一段</button><button class="btn small primary" data-act="next" ${n >= ps.length ? 'disabled' : ''}>下一段 ${icon('right')}</button></div></div>
     <div class="card"><h3>这一段</h3><div class="big" style="font-size:15px;color:var(--muted)">${esc(p ? p.text.slice(0, 140) : '')}${p && p.text.length > 140 ? '…' : ''}</div>${cur.length ? `<div style="margin-top:12px">${cur.map((x) => `<div class="item" data-act="select-node" data-id="${esc(x.id)}"><span class="k" style="background:${COLORS[kindOf(x)] || 'var(--muted)'}">${KN[kindOf(x)] || kindOf(x)}</span>${esc(x.title)}</div>`).join('')}</div>` : '<div class="empty">这一段是过渡或铺垫，没有新增核心内容。</div>'}${more ? `<div class="small mut" style="margin-top:8px">还有 ${more} 项，继续读就会看到。</div>` : ''}</div>
     <div class="card tight"><div class="small mut">读法</div><div class="small">按 <kbd>j</kbd> / <kbd>Space</kbd> 往下，按 <kbd>k</kbd> 往回。右侧只保留你已经读到的部分。</div></div>`;
+}
+function pagesFromParas(ps) {
+  const m = new Map();
+  for (const p of ps || []) { const pg = Number(p.page); if (pg > 0) m.set(pg, (m.get(pg) ? m.get(pg) + '\n\n' : '') + (p.text || '')); }
+  return [...m.entries()].map(([page, text]) => ({ page, text }));
+}
+function readStepNodes(step) {
+  const d = step && step.doc; if (!d) return [];
+  return [...(d.concepts || []), ...(d.claims || []), ...(d.evidence || []), ...(d.methods || []), ...(d.results || []), ...(d.limitations || []), ...(d.models || [])];
+}
+function readProgressCard(n, total, rel, ps) {
+  return `<div class="card tight"><div class="row"><span class="small mut">第 ${n} / ${total} 段${ps[n - 1]?.page ? ` · p.${ps[n - 1].page}` : ''}</span><span class="grow"></span><span class="pill">${esc(rel || '正在理解')}</span></div><div class="progress-line"><i style="width:${total ? Math.round(n / total * 100) : 0}%"></i></div><div class="row"><button class="btn small" data-act="prev" ${n <= 1 ? 'disabled' : ''}>${icon('left')} 上一段</button><button class="btn small primary" data-act="next" ${n >= total ? 'disabled' : ''}>下一段 ${icon('right')}</button></div></div>`;
+}
+async function startRead(d) {
+  if (!d || S.readSession || S.readLoading) return;
+  if (!(S.scene === 'guided' || S.view === 'guided')) return;
+  S.readLoading = true; S.readError = null; S.readSteps = {}; S.readStep = null; S.readProgress = 1; S.readPrefetch = {};
+  const token = ++S.readToken;
+  render();
+  try {
+    const pages = pagesFromParas(d.paragraphs || []);
+    const text = d.text || (d.paragraphs || []).map((p) => p.text).join('\n\n');
+    const r = await api('/api/read/open', { text, pages, title: docTitle(d) });
+    if (token !== S.readToken) return;
+    S.readSession = { id: r.session, title: r.title, total: (r.paragraphs || []).length };
+    S.readSteps = {};
+    if (r.step) S.readSteps[r.step.para] = r.step;
+    S.readLoading = false;
+    if (S.para > 1) await loadReadStep(S.para, { silent: true });
+    else { S.readStep = r.step || null; S.readProgress = 1; refresh(); prefetchRead(2); }
+  } catch (e) {
+    if (token !== S.readToken) return;
+    S.readLoading = false; S.readError = e.message; render();
+    setToast(e.message + (e.hint ? ' ' + e.hint : ''));
+  }
+}
+async function loadReadStep(n, opts = {}) {
+  const s = S.readSession; if (!s) return;
+  const total = paras().length; n = clamp(n, 1, Math.max(1, total));
+  if (S.readSteps[n]) {
+    S.readStep = S.readSteps[n]; S.readLoading = false; S.readError = null;
+    S.readProgress = Math.max(S.readProgress, n); refresh();
+    if (!opts.silent) requestAnimationFrame(() => scrollPara(n));
+    prefetchRead(n + 1);
+    return;
+  }
+  const token = ++S.readToken;
+  S.readLoading = true; S.readError = null; S.readStep = null; render();
+  try {
+    const review = n < S.readProgress;
+    const r = review ? await api('/api/read/snapshot', { session: s.id, para: n })
+                     : await api('/api/read/step', { session: s.id, para: n });
+    if (token !== S.readToken || S.para !== n) return;
+    const step = r.step || r;
+    S.readSteps[n] = step; S.readStep = step; S.readLoading = false;
+    S.readProgress = Math.max(S.readProgress, n);
+    refresh();
+    if (!opts.silent) requestAnimationFrame(() => scrollPara(n));
+    prefetchRead(n + 1);
+  } catch (e) {
+    if (token !== S.readToken) return;
+    S.readLoading = false; S.readError = e.message; render();
+    if (!opts.silent) setToast(e.message + (e.hint ? ' ' + e.hint : ''));
+  }
+}
+function prefetchRead(n) {
+  const s = S.readSession; if (!s || n < 1 || n > paras().length || S.readSteps[n] || S.readPrefetch[n]) return;
+  S.readPrefetch[n] = true;
+  api('/api/read/step', { session: s.id, para: n })
+    .then((r) => { const st = r.step || r; if (st && st.para === n) S.readSteps[n] = st; })
+    .catch(() => {})
+    .finally(() => { delete S.readPrefetch[n]; });
+}
+function selectReadNode(id) {
+  const step = S.readStep; if (!step) return;
+  const n = readStepNodes(step).find((x) => x.id === id); if (!n) return;
+  S.sel = id;
+  if (n.src) {
+    S.highlight = { para: n.src.para, quote: n.src.quote || '' };
+    const idx = paras().findIndex((p) => p.id === n.src.para);
+    if (idx >= 0) S.para = idx + 1;
+  }
+  refresh();
+  requestAnimationFrame(() => { const el = document.querySelector('.para.hl') || document.querySelector('.para.current'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); });
+}
+function viewGuided(d) {
+  const ps = paras(d); const total = Math.max(1, ps.length); const n = clamp(S.para, 1, total);
+  if (!S.readSession) {
+    if (S.readLoading) return readProgressCard(n, total, '正在准备', ps) + '<div class="card"><h3>正在准备逐段伴读</h3><div class="skeleton"></div><div class="skeleton" style="width:62%"></div><div class="small mut">切分段落并理解第一段…</div></div>';
+    if (S.readError) return readProgressCard(n, total, '暂时不可用', ps) + `<div class="card"><h3>这一段没能准备好</h3><div class="small">${esc(S.readError)}</div><div class="row" style="margin-top:10px"><button class="btn small" data-act="read-retry">重试</button></div></div>`;
+    return viewGuidedFallback(d);
+  }
+  const step = S.readStep && S.readStep.para === n ? S.readStep : null;
+  if (!step) {
+    if (!S.readLoading && !S.readError) setTimeout(() => loadReadStep(n), 0);
+    return readProgressCard(n, total, '正在理解', ps) + '<div class="card"><h3>正在理解这一段…</h3><div class="skeleton"></div><div class="skeleton" style="width:74%"></div><div class="small mut">左侧原文可以先继续读，画布马上跟上。</div></div>';
+  }
+  const review = n < S.readProgress;
+  const added = [...new Map((step.delta?.added_nodes || []).map((x) => [x.title, x])).values()];
+  const visible = added.slice(0, 3);
+  const more = Math.max(0, added.length - visible.length);
+  const nodeById = new Map(readStepNodes(step.doc).map((x) => [x.id, x]));
+  const conflicts = step.delta?.conflicts || [];
+  const doc = step.doc || {};
+  const counts = [['论点', (doc.claims || []).length], ['证据', (doc.evidence || []).length], ['概念', (doc.concepts || []).length], ['关系', (doc.relations || []).length]];
+  return `
+    ${readProgressCard(n, total, step.relation_to_prev, ps)}
+    ${review ? `<div class="card tight review-bar"><span>正在回看第 ${n} 段</span><button class="btn small" data-act="read-current">回到当前进度（第 ${S.readProgress} 段）</button></div>` : ''}
+    <div class="card"><h3>本段一句话</h3><div class="lead" style="font-size:15.5px">${esc(step.explain || '')}</div><div class="chips"><span class="pill">${esc(step.relation_to_prev || '')}</span>${conflicts.length ? `<span class="pill" style="color:var(--bad)">提出反例 / 转折</span>` : ''}</div></div>
+    <div class="card"><h3>本段新增</h3>${visible.length ? visible.map((x) => { const node = nodeById.get(x.id); return `<div class="item new" data-act="read-node" data-id="${esc(x.id)}"><span class="k" style="background:${COLORS[x.kind] || 'var(--muted)'}">${KN[x.kind] || x.kind}</span>${esc(x.title)}${node && node.src ? ` <span class="pagebadge">${esc(pageLabel(node.src.para))}</span>` : ''}</div>`; }).join('') : '<div class="empty">这一段没有新增核心内容，是过渡或铺垫。</div>'}${more ? `<div class="small mut" style="margin-top:8px">还有 ${more} 项，继续读就会看到。</div>` : ''}</div>
+    <div class="card tight"><h3>已读到</h3><div class="chips">${counts.map(([k, v]) => `<span class="pill">${k} ${v}</span>`).join('')}</div><div class="small mut" style="margin-top:6px">右侧只保留到第 ${n} 段为止的结构。按 <kbd>j</kbd> / <kbd>Space</kbd> 继续。</div></div>`;
 }
 
 /* ── compare view ────────────────────────────────────────── */
@@ -681,10 +795,18 @@ async function selectNode(id) {
 }
 function gotoPara(n, scroll = true) {
   const d = doc(); if (!d) return;
+  const guided = S.scene === 'guided' || S.view === 'guided';
   const max = Math.max(1, paras(d).length);
   S.para = clamp(n, 1, max); S.highlight = null; S.sel = null;
+  if (guided) {
+    const cached = S.readSteps[S.para];
+    S.readStep = cached || null;
+    S.readLoading = !cached && !!(S.readSession || S.readLoading);
+    S.readError = null;
+  }
   refresh();
   if (scroll) requestAnimationFrame(() => scrollPara(S.para, 'smooth'));
+  if (guided) loadReadStep(S.para, { silent: true });
 }
 function scrollPara(n, behavior = 'smooth') {
   const el = document.querySelector(`.para[data-para-n="${n}"]`);
@@ -854,7 +976,7 @@ function runCommand(i) {
   S.palette = false;
   if (x.act === 'open') openDoc(x.id);
   else if (x.act === 'set-scene') setScene(x.scene);
-  else if (x.act === 'set-view') { S.view = x.view; refresh(); }
+  else if (x.act === 'set-view') { S.view = x.view; refresh(); if (S.view === 'guided') startRead(doc()); }
   else if (x.act === 'upload') { pickFile(); }
   else if (x.act === 'paste') { S.paste = true; renderOverlays(); }
   else if (x.act === 'drawer') { S.drawer = !S.drawer; renderOverlays(); }
@@ -867,6 +989,7 @@ function setScene(scene) {
   S.scene = scene; S.view = defaultView(scene); S.menu = false;
   if (scene === 'compare') { S.compareA = S.docId; S.compareB = S.docId === 'monolith-first' ? 'services-first' : 'monolith-first'; S.diffResult = null; }
   refresh();
+  if (scene === 'guided') startRead(doc());
 }
 function cycleTheme() {
   S.theme = S.theme === 'auto' ? 'light' : S.theme === 'light' ? 'dark' : 'auto';
@@ -904,7 +1027,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'view-menu') { S.viewMenu = !S.viewMenu; S.menu = false; renderOverlays(); }
   else if (act === 'close-menu') { S.menu = false; renderOverlays(); }
   else if (act === 'close-view-menu') { S.viewMenu = false; renderOverlays(); }
-  else if (act === 'set-view') { S.view = el.dataset.view; S.viewMenu = false; refresh(); }
+  else if (act === 'set-view') { S.view = el.dataset.view; S.viewMenu = false; refresh(); if (S.view === 'guided') startRead(doc()); }
   else if (act === 'set-scene') setScene(el.dataset.scene);
   else if (act === 'zoom') { S.zoom = +el.dataset.z; refresh(); }
   else if (act === 'node' || act === 'select-node') selectNode(el.dataset.id);
@@ -913,7 +1036,10 @@ document.addEventListener('click', async (e) => {
   else if (act === 'followup') { setToast('追问功能正在接入。'); }
   else if (act === 'prev') gotoPara(S.para - 1);
   else if (act === 'next') gotoPara(S.para + 1);
-  else if (act === 'para') { S.para = +el.dataset.n; S.highlight = null; S.sel = null; refresh(); }
+  else if (act === 'para') gotoPara(+el.dataset.n, false);
+  else if (act === 'read-node') selectReadNode(el.dataset.id);
+  else if (act === 'read-current') gotoPara(S.readProgress);
+  else if (act === 'read-retry') { if (S.readSession) loadReadStep(S.para); else startRead(doc()); }
   else if (act === 'drawer') { S.drawer = !S.drawer; S.menu = false; renderOverlays(); }
   else if (act === 'close-drawer') { S.drawer = false; renderOverlays(); }
   else if (act === 'drawer-tab') { S.drawerTab = el.dataset.tab; renderOverlays(); }

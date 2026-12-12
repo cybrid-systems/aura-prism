@@ -1,0 +1,7 @@
+(open 1 引入主题 #t (p1-k1) 本段新增 1 个内容：缓存会过期。与上文的关系：引入主题。)
+(step2 2 补充证据 #t (p2-k1 p2-e1) 本段新增 1 个内容：例如实验显示 70% 的事故来自回归。与上文的关系：补充证据。)
+(step3 3 总结收束 #t (p3-k1 p3-k2) 本段新增 1 个内容：因此需要监控与 TTL。与上文的关系：总结收束。)
+(cached #t)
+(snapshot #t 1 #t)
+(bad-session E_NOT_FOUND)
+(bad-para E_NOT_FOUND)

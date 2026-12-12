@@ -137,6 +137,10 @@ button.pagebadge:hover{color:var(--accent);border-color:var(--accent)}
 .item{padding:8px 10px;border-radius:9px;background:var(--surface2);margin:5px 0;cursor:pointer;font-size:13.5px;line-height:1.55}
 .item:hover{filter:brightness(.985)}
 .item.sel{outline:1.5px solid var(--accent)}
+.item.new{border-left:3px solid var(--accent);animation:newin .24s ease both}
+@keyframes newin{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+.review-bar{display:flex;align-items:center;gap:10px;justify-content:space-between;background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 25%,var(--border));font-size:12.5px}
+.review-bar span{color:var(--accent);font-weight:600}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .col{flex:1;min-width:220px}
 .mut{color:var(--muted)}

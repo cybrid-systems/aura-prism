@@ -2,7 +2,7 @@
 ; 纯函数；HTML 只做标签剥离与常见实体解码，不引入依赖。
 (export ingest:html->text ingest:paras ingest:pages-paras ingest:pages-text ingest:paras-text
         ingest:public ingest:outline ingest:scene ingest:detect-format ingest:stem ingest:title
-        ingest:has-text?)
+        ingest:para-source ingest:has-text?)
 (require "std/string" all:)
 (require "std/list" all:)
 (require "prism/text" all:)

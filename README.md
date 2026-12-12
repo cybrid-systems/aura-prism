@@ -48,6 +48,8 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 
 **论文精读模式**：识别出论文后，右栏依次显示一页纸（核心命题 + 最多 3 条贡献）、方法流程、实验结果与消融表、假设与作者自述局限。表格只收录能在原文对应段落逐字找到的数字；每条内容都带页码徽章，点击回到原文。点开方法步骤会展开一句话说明；对假设点「若此假设不成立」复用确定性传播，标出受影响的结论。
 
+**长文逐段伴读**：打开长文或 PDF 后按段推进；每段只编译当前段并合并进会话，右侧只新增 1–3 个核心内容，附一行「本段一句话 + 与上文关系」。`j` / `↓` / `Space` 下一段，`k` / `↑` 上一段；已读段可点击回看当时的画布快照，`Esc` / 「回到当前进度」返回。当前段还没准备好时，左侧原文照常阅读，右侧显示骨架占位。
+
 内置 5 篇原创示例：分布式缓存一致性（技术）、深度阅读与碎片信息（随笔）、先做单体 vs 第一天就拆服务（对照 diff），以及一篇带模拟页码的中文技术论文（论文精读）。
 
 ## EDSL
@@ -92,6 +94,9 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 | POST | `/api/compile` | `{text, title?, mode: auto\|offline\|llm}` → EDSL + 门禁 + 文档 |
 | POST | `/api/upload` | `{filename, format: md\|txt\|html\|pdf-text, content?, pages?, title?, mode?}` → 编译结果 + `source` + `outline` + 带 `page` / `section` 的段落 |
 | POST | `/api/paper` | `{doc}` → 论文结构（核心命题、贡献、方法、结果、假设、局限） |
+| POST | `/api/read/open` | `{text, pages?, title?, mode?}` → 会话 ID、段落、第 1 段解释 |
+| POST | `/api/read/step` | `{session, para, mode?}` → 当前段增量、解释、关系标签与累计画布快照 |
+| POST | `/api/read/snapshot` | `{session, para}` → 回看读到该段时的快照 |
 | POST | `/api/propagate` | `{doc, disabled: [id...]}` → 受影响节点（collapsed / weakened） |
 | POST | `/api/diff` | `{a, b}` → 共同概念 / 一致 / 冲突 / 独有 |
 | POST | `/api/gate` | `{edsl, text}` → 门禁报告 |
@@ -111,6 +116,7 @@ prism/extract.aura     离线结构抽取器
 prism/ingest.aura      HTML 剥离、PDF 分页文本、小节与页码元数据
 prism/chunk.aura       长文档分块编译、节点前缀与跨块概念合并
 prism/paper.aura       论文结构识别、角色归类、结果数字核对
+prism/read.aura        逐段伴读会话、增量编译、稳定 ID 与历史快照
 prism/compile.aura     双模式编译（DeepSeek / 离线）
 prism/library.aura     内置样例
 prism/server.aura      std/webhook 路由
