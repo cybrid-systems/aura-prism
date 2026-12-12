@@ -94,6 +94,24 @@ a{color:var(--accent)}
 .para.hl{background:color-mix(in srgb,var(--accent-soft) 70%,transparent);border-left-color:var(--accent)}
 .para mark{background:var(--mark);color:inherit;border-radius:3px;padding:0 2px}
 .pagebadge{display:inline-block;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:10.5px;line-height:1;color:var(--muted);border:1px solid var(--border);border-radius:4px;padding:2px 4px;margin-right:7px;vertical-align:2px;user-select:none;white-space:nowrap}
+button.pagebadge{background:var(--surface);cursor:pointer;margin:0 0 0 4px}
+button.pagebadge:hover{color:var(--accent);border-color:var(--accent)}
+.paper-kicker{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-bottom:5px;font-weight:600}
+.contrib{margin:0;padding-left:20px;font-size:14px;line-height:1.7}
+.contrib li{cursor:pointer;padding:2px 0}
+.contrib li:hover{color:var(--accent)}
+.flow{display:flex;align-items:flex-start;gap:6px;overflow:auto;padding:4px 0 8px}
+.flow-step{min-width:122px;max-width:190px;flex:0 0 auto;position:relative}
+.flow-num{width:22px;height:22px;border-radius:50%;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-size:11px;font-weight:700;margin-bottom:6px}
+.flow-title{display:block;text-align:left;font-size:13px;line-height:1.5;padding:0;color:var(--fg);font-weight:550;cursor:pointer}
+.flow-title:hover,.flow-title.open{color:var(--accent)}
+.flow-sum{font-size:12px;color:var(--muted);margin-top:5px;line-height:1.55;animation:fadein .18s ease}
+.flow-arrow{color:var(--border-strong);padding-top:6px;font-size:13px}
+.result-table td.num{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.result-table tr[data-act]{cursor:pointer}
+.result-table tr[data-act]:hover{background:color-mix(in srgb,var(--surface2) 55%,transparent)}
+.result-table tr.best td{background:color-mix(in srgb,var(--accent-soft) 45%,transparent)}
+.result-table tr.best td.num{color:var(--accent)}
 .para.h .pagebadge{vertical-align:middle;margin-right:8px}
 .canvas-pane{border-left:1px solid var(--border);background:var(--surface);display:flex;flex-direction:column;min-width:0}
 .canvas-head{height:48px;flex:0 0 48px;display:flex;align-items:center;gap:8px;padding:0 12px 0 16px;border-bottom:1px solid var(--border)}

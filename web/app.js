@@ -22,8 +22,8 @@ const VIEWS = {
   tree: { label: '层级树' },
 };
 const SCENE_DEFAULT = { paper: 'paper', guided: 'guided', compare: 'compare', read: 'arguments' };
-const COLORS = { thesis: 'var(--thesis)', assumption: 'var(--assumption)', conclusion: 'var(--conclusion)', evidence: 'var(--evidence)', concept: 'var(--concept)', model: 'var(--muted)' };
-const KN = { thesis: '论点', assumption: '前提假设', conclusion: '结论', evidence: '证据', concept: '概念', model: '机制' };
+const COLORS = { thesis: 'var(--thesis)', assumption: 'var(--assumption)', conclusion: 'var(--conclusion)', evidence: 'var(--evidence)', concept: 'var(--concept)', model: 'var(--muted)', method: 'var(--concept)', result: 'var(--conclusion)', limitation: 'var(--warn)' };
+const KN = { thesis: '论点', assumption: '前提假设', conclusion: '结论', evidence: '证据', concept: '概念', model: '机制', method: '方法步骤', result: '实验结果', limitation: '局限' };
 const RN = { supports: '支撑', depends: '依赖', causes: '导致', contrasts: '对照', refutes: '反驳' };
 const REL_LABEL = ['引入主题', '补充证据', '展开说明', '提出转折', '给出反例', '修正前文', '总结收束', '与上文无关的插入'];
 
@@ -37,7 +37,7 @@ const S = {
   theme: localStorage.getItem('prism-theme') || 'auto',
   compiling: null, compileTimer: null, toast: null, toastTimer: null,
   lastDebug: null, paper: null, readSession: null, session: null,
-  states: {}, diffKey: null, diffError: null,
+  states: {}, diffKey: null, diffError: null, openStep: null,
 };
 
 /* ── network ─────────────────────────────────────────────── */
@@ -102,7 +102,7 @@ function icon(name, cls = 'ic') { return `<svg class="${cls}" viewBox="0 0 24 24
 /* ── state helpers ───────────────────────────────────────── */
 const doc = () => (S.docId ? S.docs.get(S.docId) : null);
 const paras = (d = doc()) => (d && d.paragraphs) || [];
-const allNodes = (d = doc()) => d && d.doc ? [...(d.doc.concepts || []), ...(d.doc.claims || []), ...(d.doc.evidence || []), ...(d.doc.models || [])] : [];
+const allNodes = (d = doc()) => d && d.doc ? [...(d.doc.concepts || []), ...(d.doc.claims || []), ...(d.doc.evidence || []), ...(d.doc.methods || []), ...(d.doc.results || []), ...(d.doc.limitations || []), ...(d.doc.models || [])] : [];
 const kindOf = (n) => n.kind || n.type || 'concept';
 const refOf = (d) => (!d ? null : d.sample ? d.id : { edsl: d.edsl, text: d.text || '' });
 const paraOf = (id) => paras().find((p) => p.id === id);
@@ -179,7 +179,7 @@ async function openDoc(id, opts = {}) {
   S.scene = opts.scene || d.scene || 'read';
   S.view = opts.view || defaultView(S.scene);
   S.para = clamp(Number(opts.para) || 1, 1, Math.max(1, paras(d).length));
-  S.sel = null; S.highlight = null; S.disabled = new Set(); S.prop = null;
+  S.sel = null; S.highlight = null; S.disabled = new Set(); S.prop = null; S.openStep = null;
   S.diffResult = null; S.diffLoading = false; S.diffKey = null;
   S.lastDebug = d.mode && d.mode !== 'sample' ? { mode: d.mode, elapsed: d.elapsed, chars: (d.text || '').length, attempts: d.attempts, notes: d.notes } : null;
   S.diffError = null;
@@ -402,17 +402,56 @@ function nodeDetail(d, n) {
 }
 
 /* ── paper view (basic; expanded by paper mode issue) ───── */
-function viewPaper(d) {
+function pageNum(pid) { const p = paraOf(pid); return p && Number(p.page) > 0 ? Number(p.page) : null; }
+function pageRef(pid, id) {
+  return `<button class="pagebadge badge-link" data-act="select-node" data-id="${esc(id || '')}" title="回到原文">${esc(pageLabel(pid))}</button>`;
+}
+function paperOf(d) {
+  if (d.paper && d.paper.problem !== undefined) return d.paper;
   const c = d.doc.claims || [];
+  const one = (n) => ({ id: n.id, title: n.title || '', para: n.src?.para || '', page: pageNum(n.src?.para), quote: n.src?.quote || '' });
   const th = c.find((x) => x.kind === 'thesis');
   const co = c.filter((x) => x.kind === 'conclusion');
-  const as = c.filter((x) => x.kind === 'assumption');
-  const ev = d.doc.evidence || [];
+  return {
+    problem: th ? one(th) : null,
+    contributions: co.slice(0, 3).map(one),
+    method: (d.doc.methods || []).map((m) => ({ id: m.id, title: m.title, summary: m.summary, para: m.src?.para, page: pageNum(m.src?.para), quote: m.src?.quote })),
+    results: (d.doc.results || []).map((r) => ({ id: r.id, method: r.method, dataset: r.dataset, metric: r.metric, value: r.value, para: r.src?.para, page: pageNum(r.src?.para), quote: r.src?.quote })),
+    assumptions: c.filter((x) => x.kind === 'assumption').map(one),
+    limitations: (d.doc.limitations || []).map((l) => ({ id: l.id, title: l.title, para: l.src?.para, page: pageNum(l.src?.para), quote: l.src?.quote })),
+  };
+}
+function resultBest(rows) {
+  const groups = {};
+  rows.forEach((r) => { if (Number.isFinite(parseFloat(String(r.value).replace(/[^0-9.-]/g, '')))) (groups[`${r.dataset}|${r.metric}`] = groups[`${r.dataset}|${r.metric}`] || []).push(r); });
+  const best = {};
+  Object.values(groups).forEach((g) => {
+    if (g.length < 2) return;
+    const lower = /成本|延迟|耗时|下降|错误/.test(g[0].metric || '');
+    const pick = g.map((r) => ({ r, n: parseFloat(String(r.value).replace(/[^0-9.-]/g, '')) })).sort((a, b) => lower ? a.n - b.n : b.n - a.n)[0];
+    best[pick.r.id] = true;
+  });
+  return best;
+}
+function resultTable(rows, caption) {
+  if (!rows.length) return '';
+  const best = resultBest(rows);
+  return `<div class="card"><h3>${esc(caption)}</h3><div style="overflow:auto"><table class="result-table"><tr><th>方法 / 变体</th><th>数据集</th><th>指标</th><th>数值</th><th>原文</th></tr>${rows.map((r) => `<tr class="${best[r.id] ? 'best' : ''}" data-act="select-node" data-id="${esc(r.id)}"><td>${esc(r.method)}</td><td>${esc(r.dataset)}</td><td class="mut">${esc(r.metric)}</td><td class="num">${esc(r.value)}</td><td>${pageRef(r.para, r.id)}</td></tr>`).join('')}</table></div><div class="small mut" style="margin-top:6px">${best && Object.keys(best).length ? '浅色行是该组最优值。' : '表格只收录原文里逐字出现的数字。'}</div></div>`;
+}
+function viewPaper(d) {
+  const p = paperOf(d);
+  const main = (p.results || []).filter((r) => r.dataset !== '消融');
+  const ablation = (p.results || []).filter((r) => r.dataset === '消融');
+  const prop = S.prop && S.disabled.size ? `<div class="card tight"><h3>假设推演</h3><div class="small">撤回 <b>${[...S.disabled].map(esc).join('、')}</b>：失去依据 <b class="err">${S.prop.affected.filter((a) => a.state === 'collapsed').length}</b> 个，被削弱 <b>${S.prop.affected.filter((a) => a.state === 'weakened').length}</b> 个。</div><div class="chips">${S.prop.affected.map((a) => `<span class="pill">${esc(a.title)}</span>`).join('')}</div></div>` : '';
+  const contributions = (p.contributions || []).slice(0, 3);
   return `
-    <div class="card"><h3>一页纸</h3><div class="lead">${esc(th ? th.title : docTitle(d))}</div>${th ? `<div class="small mut" style="margin-top:6px">${pageBadge(th.src?.para)}原文：${esc(th.src?.quote || '')}</div>` : ''}<div class="chips">${co.slice(0, 3).map((x) => `<span class="pill">${esc(x.title)}</span>`).join('')}</div></div>
-    <div class="card"><h3>关键论断</h3>${c.filter((x) => x.kind !== 'assumption').slice(0, S.zoom === 2 ? 12 : 5).map((x) => `<div class="item" data-act="select-node" data-id="${esc(x.id)}"><span class="k" style="background:${COLORS[x.kind] || 'var(--muted)'}">${KN[x.kind] || x.kind}</span>${esc(x.title)} ${pageBadge(x.src?.para)}</div>`).join('') || '<div class="empty">没有提取到明确论断。</div>'}</div>
-    ${S.zoom > 0 ? `<div class="card"><h3>支撑证据</h3>${ev.slice(0, S.zoom === 2 ? 10 : 4).map((x) => `<div class="item" data-act="select-node" data-id="${esc(x.id)}">${esc(x.title)} ${pageBadge(x.src?.para)}</div>`).join('') || '<div class="empty">没有单独列出的证据。</div>'}</div>` : ''}
-    <div class="card"><h3>前提与边界</h3>${as.length ? as.map((x) => `<div class="item"><div>${esc(x.title)} ${pageBadge(x.src?.para)}</div><button class="btn small ghost" data-act="toggle-node" data-id="${esc(x.id)}" style="margin-top:4px">若此假设不成立</button></div>`).join('') : '<div class="empty">作者没有显式写出前提。</div>'}</div>`;
+    <div class="card"><h3>一页纸</h3><div class="paper-kicker">核心命题</div><div class="lead">${esc(p.problem ? p.problem.title : docTitle(d))}</div>${p.problem ? `<div class="small" style="margin-top:8px">${pageRef(p.problem.para, p.problem.id)}<span class="mut">原文：</span>${esc(p.problem.quote || '')}</div>` : ''}
+      <div class="paper-kicker" style="margin-top:16px">关键贡献</div>${contributions.length ? `<ol class="contrib">${contributions.map((c) => `<li data-act="select-node" data-id="${esc(c.id)}">${esc(c.title)} ${pageRef(c.para, c.id)}</li>`).join('')}</ol>` : '<div class="empty">没有提取到关键贡献。</div>'}</div>
+    <div class="card"><h3>方法流程</h3>${(p.method || []).length ? `<div class="flow">${p.method.slice(0, 8).map((m, i) => `<div class="flow-step"><div class="flow-num">${i + 1}</div><div class="flow-title ${S.openStep === m.id ? 'open' : ''}" role="button" tabindex="0" data-act="paper-step" data-id="${esc(m.id)}">${esc(m.title)} ${pageRef(m.para, m.id)}</div>${S.openStep === m.id ? `<div class="flow-sum">${esc(m.summary || '')}</div>` : ''}</div>`).join('<div class="flow-arrow">→</div>')}</div><div class="small mut" style="margin-top:8px">点一步展开说明，并在左侧定位原文。</div>` : '<div class="empty">这篇文档没有单独标注方法步骤。</div>'}</div>
+    ${resultTable(main, '实验结果')}
+    ${resultTable(ablation, '消融实验')}
+    ${prop}
+    <div class="card"><h3>假设与边界</h3>${(p.assumptions || []).length ? (p.assumptions || []).map((a) => `<div class="item"><div>${esc(a.title)} ${pageRef(a.para, a.id)}</div><button class="btn small ghost" data-act="toggle-node" data-id="${esc(a.id)}" style="margin-top:4px">若此假设不成立</button></div>`).join('') : '<div class="empty">作者没有显式写出假设。</div>'}<div class="paper-kicker" style="margin-top:14px">作者自述局限</div>${(p.limitations || []).length ? (p.limitations || []).map((l) => `<div class="item" data-act="select-node" data-id="${esc(l.id)}">${esc(l.title)} ${pageRef(l.para, l.id)}</div>`).join('') : '<div class="empty">没有单独标注局限。</div>'}</div>`;
 }
 
 /* ── guided view (basic; incremental snapshots arrive later) ─ */
@@ -705,7 +744,7 @@ async function runCompile(text, title) {
     const started = now();
     const r = await api('/api/compile', { text, title: title || '' });
     const id = uniqueId(r.id || 'doc');
-    const scene = detectScene(text);
+    const scene = r.scene || detectScene(text);
     S.docs.set(id, { ...r, id, text, scene, sample: false, title: r.title || title || '未命名文档' });
     S.lastDebug = { mode: r.mode, elapsed: Math.round(now() - started), chars: text.length, attempts: r.attempts, notes: r.notes || [] };
     clearInterval(S.compileTimer); S.compiling = null;
@@ -869,6 +908,7 @@ document.addEventListener('click', async (e) => {
   else if (act === 'set-scene') setScene(el.dataset.scene);
   else if (act === 'zoom') { S.zoom = +el.dataset.z; refresh(); }
   else if (act === 'node' || act === 'select-node') selectNode(el.dataset.id);
+  else if (act === 'paper-step') { S.openStep = S.openStep === el.dataset.id ? null : el.dataset.id; selectNode(el.dataset.id); }
   else if (act === 'toggle-node') toggleNode(el.dataset.id);
   else if (act === 'followup') { setToast('追问功能正在接入。'); }
   else if (act === 'prev') gotoPara(S.para - 1);

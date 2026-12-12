@@ -1,0 +1,5 @@
+(detect #t problem k-problem contributions 2 method (m-recall m-attn m-agg) results 10 assumptions 2 limitations 4)
+(pages 2 ((m-recall 3) (m-attn 3) (m-agg 3)) ((78.1% 3) (85.6% 3) (92.4% 3) (89.7% 3) (1840 3) (718 3) (6.8 4) (0.9 4) (41% 4) (1.1 4)))
+(bad-value (E_RESULT_VALUE))
+(bad-role (E_ROLE_REF))
+(short-doc #f)

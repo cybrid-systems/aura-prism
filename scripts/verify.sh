@@ -99,6 +99,8 @@ expect_http '/api/health' GET '/api/health' 200 '"ok":true'
 expect_http '/api/dev/version' GET '/api/dev/version' 200 '"hash"'
 expect_http '/api/samples' GET '/api/samples' 200 'paper-attention'
 expect_http '/api/doc/<id>' GET '/api/doc/cache-consistency' 200 '"gate"'
+expect_http '论文样例结构' GET '/api/doc/paper-attention' 200 '"limitation"'
+expect_http '/api/paper' POST '/api/paper' 200 '"results"' '{"doc":"paper-attention"}'
 expect_http 'PDF.js 静态资源' GET '/vendor/pdfjs/pdf.min.mjs' 200 'GlobalWorkerOptions'
 expect_http '/api/upload（md）' POST '/api/upload' 200 '"outline"' \
   '{"filename":"verify.md","format":"md","content":"# 验证\n\n我认为应该先测量。\n\n例如 70% 的事故来自回归。\n\n因此核心路径需要测试。"}'

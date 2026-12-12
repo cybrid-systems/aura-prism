@@ -46,6 +46,8 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 
 上传入口支持 Markdown / TXT / HTML / PDF：HTML 在服务端剥离标签并解码常见实体；PDF 的文字层在浏览器端用随仓库提供的 PDF.js 抽取（`web/vendor/pdfjs/`），按页带页码上传，服务端不会接收二进制。长文档超过 12000 字时按段落分块编译、合并后对完整原文重跑门禁。
 
+**论文精读模式**：识别出论文后，右栏依次显示一页纸（核心命题 + 最多 3 条贡献）、方法流程、实验结果与消融表、假设与作者自述局限。表格只收录能在原文对应段落逐字找到的数字；每条内容都带页码徽章，点击回到原文。点开方法步骤会展开一句话说明；对假设点「若此假设不成立」复用确定性传播，标出受影响的结论。
+
 内置 5 篇原创示例：分布式缓存一致性（技术）、深度阅读与碎片信息（随笔）、先做单体 vs 第一天就拆服务（对照 diff），以及一篇带模拟页码的中文技术论文（论文精读）。
 
 ## EDSL
@@ -70,6 +72,10 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 | concept | `(concept id "名" "摘要" (src pN "原文"))` |
 | claim | `(claim id "主张" thesis\|assumption\|conclusion (src pN "原文"))` |
 | evidence | `(evidence id "摘要" (src pN "原文"))` |
+| method | `(method id "步骤" "一句话说明" (src pN "原文"))`：论文方法流程 |
+| result | `(result id "方法" "数据集" "指标" "数值" (src pN "原文"))`：数值必须逐字出现在引文里 |
+| limitation | `(limitation id "局限" (src pN "原文"))` |
+| role | `(role 节点id problem\|contribution\|method-step\|result\|limitation\|assumption)`：可选论文角色 |
 | relation | `(relation from to supports\|depends\|causes\|contrasts\|refutes "说明")`，`A depends B` 表示 A 依赖 B |
 | model | `(model id "名" (param 名 默认 最小 最大 "单位") ... (rule "说明" 表达式))`，表达式只允许 `+ - * / min max pow abs sqrt log exp clamp` 和参数名 |
 
@@ -85,6 +91,7 @@ scripts/verify.sh              # 测试 + 启动 + 接口/页面冒烟 +（可�
 | GET | `/api/dev/version` | 页面资源摘要，用于开发时自动刷新 |
 | POST | `/api/compile` | `{text, title?, mode: auto\|offline\|llm}` → EDSL + 门禁 + 文档 |
 | POST | `/api/upload` | `{filename, format: md\|txt\|html\|pdf-text, content?, pages?, title?, mode?}` → 编译结果 + `source` + `outline` + 带 `page` / `section` 的段落 |
+| POST | `/api/paper` | `{doc}` → 论文结构（核心命题、贡献、方法、结果、假设、局限） |
 | POST | `/api/propagate` | `{doc, disabled: [id...]}` → 受影响节点（collapsed / weakened） |
 | POST | `/api/diff` | `{a, b}` → 共同概念 / 一致 / 冲突 / 独有 |
 | POST | `/api/gate` | `{edsl, text}` → 门禁报告 |
@@ -103,6 +110,7 @@ prism/reason.aura      假设传播 + 语义 diff
 prism/extract.aura     离线结构抽取器
 prism/ingest.aura      HTML 剥离、PDF 分页文本、小节与页码元数据
 prism/chunk.aura       长文档分块编译、节点前缀与跨块概念合并
+prism/paper.aura       论文结构识别、角色归类、结果数字核对
 prism/compile.aura     双模式编译（DeepSeek / 离线）
 prism/library.aura     内置样例
 prism/server.aura      std/webhook 路由

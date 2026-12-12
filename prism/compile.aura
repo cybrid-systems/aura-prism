@@ -22,10 +22,14 @@
   "(concept id \"概念名\" \"一句话摘要\" (src 段落号 \"原文片段\"))\n"
   "(claim id \"主张\" thesis|assumption|conclusion (src 段落号 \"原文片段\"))\n"
   "(evidence id \"证据摘要\" (src 段落号 \"原文片段\"))\n"
+  "(method id \"方法步骤\" \"一句话说明\" (src 段落号 \"原文片段\"))\n"
+  "(result id \"方法\" \"数据集\" \"指标\" \"数值\" (src 段落号 \"原文片段\"))  ; 数值必须逐字出现在引文里\n"
+  "(limitation id \"局限\" (src 段落号 \"原文片段\"))\n"
+  "(role 节点id problem|contribution|method-step|result|limitation|assumption)\n"
   "(relation 起点id 终点id supports|depends|causes|contrasts|refutes \"说明\")  ; A depends B 表示 A 依赖 B\n"
   "(model id \"机制名\" (param 名 默认 最小 最大 \"单位\") ... (rule \"说明\" 表达式))  ; 表达式只能用 + - * / min max pow abs sqrt log exp clamp 和参数名\n"
   "硬性要求：src 的段落号必须是下面标注的 [pN]，原文片段必须逐字复制自该段（4~60 字），不得改写；关系两端必须是已定义 ID；"
-  "至少 1 个 thesis，尽量标出隐含 assumption；没有数值机制就不要写 model。"))
+  "至少 1 个 thesis，尽量标出隐含 assumption；没有数值机制就不要写 model。论文类文本优先用 method / result / limitation / role 标出方法、实验表与局限。"))
 
 (define (numbered paras)
   (string-join (map (lambda (p) (string-append "[" (car p) "] " (cadr p))) paras) "\n"))
